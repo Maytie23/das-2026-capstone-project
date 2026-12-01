@@ -7,6 +7,10 @@ describe('mergeSort', () => {
     assert.deepEqual(mergeSort([5, 2, 9, 1, 5, 6]), [1, 2, 5, 5, 6, 9]);
   });
 
+  it('supports descending order through its comparator', () => {
+    assert.deepEqual(mergeSort([5, 2, 9, 1], (a, b) => b - a), [9, 5, 2, 1]);
+  });
+
   it('handles empty and single-item arrays', () => {
     assert.deepEqual(mergeSort([]), []);
     assert.deepEqual(mergeSort([42]), [42]);
@@ -14,7 +18,8 @@ describe('mergeSort', () => {
 
   it('does not change the original array', () => {
     const original = [3, 1, 2];
-    mergeSort(original);
+    const result = mergeSort(original);
+    assert.notEqual(result, original);
     assert.deepEqual(original, [3, 1, 2]);
   });
 

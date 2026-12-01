@@ -13,14 +13,11 @@ Every time you give an AI tool a significant prompt, add an entry. Three lines e
 ## Build 2
 
 ### Prompt 1: Build 2 prompt (docs/build-2.md)
-- **What I asked:**
-- **What came back:**
-- **What was wrong (or "nothing"):**
-
-### Prompt 2:
-- **What I asked:**
-- **What came back:**
-- **What was wrong (or "nothing"):**
+- **What I asked:** Implement Build 2 only: review the documented stories; complete event search, filtering, sorting with an in-house merge sort, publish/unpublish domain behavior, automated coverage, and verify Build 1.
+- **What came back:** The branch already contained `eventSearch.js`, `sorting.js`, event summaries and the test runner. I retained those modules, hardened filtering for malformed criteria and missing summary fields, added domain `unpublishEvent`, wrote the three S04 acceptance criteria based on the existing publish/list behavior, and expanded tests for edge cases and comparator-descending order.
+- **What was correct or incomplete:** The merge sort was already stable, returned a copy and had O(n log n) time complexity. Search/filter/sort supported the documented criteria, but malformed query types could throw native errors and impossible ISO dates could be normalized; optional fields also needed safe handling. The inventory domain had publish behavior but no corresponding unpublish function. My first targeted test run caught a missing test import; I added it and reran successfully.
+- **What I reviewed or improved:** Added validation for filter object/keys/types and ISO calendar dates, excluded malformed event dates when date filtering, safely treated absent title/venue/city fields, and verified the source summaries remain unchanged. Added S04 domain coverage and Build 2 criteria in `docs/build-2.md`.
+- **Verification:** `npm test` passed all 200 tests; targeted domain tests passed all 36; `npm run demo` and `npm run benchmark` completed. Node reported v22.19.0. The benchmark reported Array.find 302.77 ms and Map.get 0.37 ms for 500 lookups across 100,000 bookings.
 
 ## Build 3
 
