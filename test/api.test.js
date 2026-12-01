@@ -184,6 +184,35 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         assert.deepEqual((await call('GET', '/api/events')).body.events, []);
       });
 
+      it('rejects another organizer unpublishing the event without changing bookings or inventory', async () => {
+        const { event, tier } = await publishedEventWithTier({ capacity: 3 });
+        const booking = await book(ADA, tier.id, 1);
+        assert.equal(booking.status, 201);
+
+        assertError(
+          await call('POST', `/api/events/${event.id}/unpublish`, { user: 'org-2' }),
+          403,
+          'FORBIDDEN',
+        );
+
+        const publicEvent = await call('GET', `/api/events/${event.id}`);
+        assert.equal(publicEvent.status, 200);
+        assert.equal(publicEvent.body.status, 'published');
+        assert.equal(publicEvent.body.tiers[0].sold, 1);
+        assert.equal(publicEvent.body.tiers[0].seatsLeft, 2);
+        const storedBooking = await call('GET', `/api/bookings/${booking.body.reference}`, { user: ADA });
+        assert.equal(storedBooking.status, 200);
+        assert.equal(storedBooking.body.status, 'pending');
+      });
+
+      it('returns NOT_FOUND when unpublishing a missing event', async () => {
+        assertError(
+          await call('POST', '/api/events/no-such-event/unpublish', { user: ORGANIZER }),
+          404,
+          'NOT_FOUND',
+        );
+      });
+
       it('cannot publish an event with no tiers', async () => {
         const event = await createEvent();
         assertError(await call('POST', `/api/events/${event.id}/publish`, { user: ORGANIZER }), 409, 'INVALID_STATE');

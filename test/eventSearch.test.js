@@ -54,6 +54,12 @@ describe('event search', () => {
   });
 
   describe('filtering', () => {
+    it('treats an empty query as no text filter and returns no matches as an empty list', () => {
+      assert.deepEqual(filterEvents(summaries, { q: '' }), summaries);
+      assert.deepEqual(filterEvents(summaries, { q: 'no such event' }), []);
+      assert.deepEqual(filterEvents([], {}), []);
+    });
+
     it('by city, ignoring case', () => {
       assert.deepEqual(titles(filterEvents(summaries, { city: 'lagos' })).sort(), ['Food Fair', 'Jazz Night']);
     });
@@ -77,9 +83,49 @@ describe('event search', () => {
       assert.ok(!titles(filterEvents(summaries, { onlyAvailable: true })).includes('Sold Out Gig'));
     });
 
-    it('rejects nonsense input', () => {
-      assert.throws(() => filterEvents(summaries, { from: 'yesterday-ish' }), DomainError);
-      assert.throws(() => filterEvents(summaries, { maxPriceCents: -5 }), DomainError);
+    it('combines filters without changing the source summaries', () => {
+      const before = summaries.map((event) => ({ ...event }));
+      const result = filterEvents(summaries, {
+        q: 'fair',
+        city: 'LAGOS',
+        from: '2026-12-05',
+        to: '2026-12-05',
+        maxPriceCents: 0,
+        onlyAvailable: true,
+      });
+      assert.deepEqual(titles(result), ['Food Fair']);
+      assert.deepEqual(summaries, before);
+      assert.notEqual(result, summaries);
+    });
+
+    it('handles missing optional search fields and invalid event dates safely', () => {
+      const sparse = [
+        { id: 'sparse', title: null, city: null, venue: undefined, startsAt: 'not-a-date' },
+        { id: 'invalid-date', title: 'Broken Date', startsAt: '2026-02-31T12:00:00Z' },
+      ];
+      assert.equal(filterEvents(sparse, { q: 'anything' }).length, 0);
+      assert.equal(filterEvents(sparse, { city: 'Lagos' }).length, 0);
+      assert.equal(filterEvents(sparse, { from: '2026-12-01' }).length, 0);
+      assert.equal(filterEvents(sparse, {}).length, 2);
+    });
+
+    it('rejects malformed or unsupported filter input with VALIDATION', () => {
+      for (const criteria of [
+        { q: 42 },
+        { city: null },
+        { from: '2026-02-31' },
+        { to: 'yesterday-ish' },
+        { maxPriceCents: -5 },
+        { maxPriceCents: 1.5 },
+        { onlyAvailable: 'yes' },
+        { unknown: true },
+        null,
+      ]) {
+        assert.throws(
+          () => filterEvents(summaries, criteria),
+          (error) => error instanceof DomainError && error.code === 'VALIDATION',
+        );
+      }
     });
   });
 
