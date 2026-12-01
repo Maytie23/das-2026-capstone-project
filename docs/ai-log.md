@@ -26,6 +26,12 @@ Every time you give an AI tool a significant prompt, add an entry. Three lines e
 - **What came back:** A layered architecture document, explicit booking transitions, static-file HTTP server, `/health` route, startup configuration, and `node:test` coverage.
 - **What was wrong (or "nothing"):** The first server draft relied on an implicit response/request property for HEAD handling and had redundant error-status logic; both were simplified. Added a regression test proving static requests cannot escape `public/`.
 
+### Focused review and regression checks
+- **What I reviewed:** Build 3 was already present on `build-3`: the architecture diagrams, pure booking state machine, HTTP router/server, configuration, and their tests. I preserved those working modules and did not add REST functionality.
+- **What I corrected:** Malformed non-string state values could throw during interpolation instead of returning `INVALID_TRANSITION`; error messages now safely label non-string states.
+- **HTTP method correction:** Existing routes return HTTP 405 for unsupported methods where applicable, with an `Allow` header. Unknown routes remain HTTP 404, and existing API unsupported-method behavior is unchanged.
+- **Tests and verification:** Added state-machine coverage for malformed transition requests without booking mutation. Expanded actual HTTP tests for JSON content type, unsupported methods, CSS delivery, missing assets and private source-file denial. Final `npm test`: 211 passed, 0 failed across 44 suites; focused HTTP/router tests: 14 passed, 0 failed; `git diff --check` passed. Branch: `build-3`. No commit, push or merge was performed.
+
 ## Build 4
 
 ### Prompt 1: Build 4 prompt (docs/build-4.md)

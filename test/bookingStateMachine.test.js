@@ -33,6 +33,20 @@ describe('booking state machine', () => {
 
   it('rejects unknown states', () => {
     assert.equal(canTransition('unknown', 'paid'), false);
+    assert.throws(() => assertTransition('unknown', 'paid'), { code: 'INVALID_TRANSITION' });
     assert.throws(() => assertTransition('pending', 'unknown'), { code: 'INVALID_TRANSITION' });
+  });
+
+  it('rejects malformed states without mutating the booking', () => {
+    const booking = { status: 'cancelled' };
+    assert.throws(
+      () => assertTransition(booking.status, 'paid'),
+      (error) => error instanceof DomainError && error.code === 'INVALID_TRANSITION',
+    );
+    assert.equal(booking.status, 'cancelled');
+    assert.throws(
+      () => assertTransition(Symbol('pending'), 'paid'),
+      (error) => error instanceof DomainError && error.code === 'INVALID_TRANSITION',
+    );
   });
 });

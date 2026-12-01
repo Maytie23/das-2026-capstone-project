@@ -38,13 +38,13 @@ const STATUS_BY_CODE = {
   INVALID_TRANSITION: 409,
 };
 
-function sendJson(response, status, body) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+function sendJson(response, status, body, headers = {}) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers });
   response.end(JSON.stringify(body));
 }
 
-function sendError(response, status, code, message) {
-  sendJson(response, status, { error: { code, message } });
+function sendError(response, status, code, message, headers) {
+  sendJson(response, status, { error: { code, message } }, headers);
 }
 
 async function readJsonBody(request) {
@@ -129,14 +129,26 @@ export function createAppServer({ router = new Router(), publicDirectory = DEFAU
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://localhost');
-      const route = router.match(request.method ?? 'GET', url.pathname);
+      const method = request.method ?? 'GET';
+      const route = router.match(method, url.pathname);
+      const isApiPath = url.pathname === '/api' || url.pathname.startsWith('/api/');
+      if (!route && !isApiPath) {
+        const allowedMethods = router.allowedMethods(url.pathname);
+        if (allowedMethods.length > 0) {
+          sendError(response, 405, 'METHOD_NOT_ALLOWED', 'Method not allowed', {
+            allow: allowedMethods.join(', '),
+          });
+          return;
+        }
+      }
+
       const body = await readJsonBody(request);
 
       if (route) {
         const query = Object.fromEntries(url.searchParams);
         const result = await route.handler({ request, params: route.params, query, body });
         sendJson(response, result?.status ?? 200, result?.body ?? result ?? null);
-      } else if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      } else if (isApiPath) {
         sendError(response, 404, 'NOT_FOUND', 'API route not found');
       } else if (request.method === 'GET' || request.method === 'HEAD') {
         await servePublicFile(response, url.pathname, publicDirectory, request.method);

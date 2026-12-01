@@ -22,34 +22,47 @@ export class Router {
     return this.add('POST', path, handler);
   }
 
+  #matchSegments(routeSegments, requestedSegments) {
+    if (routeSegments.length !== requestedSegments.length) return null;
+
+    const params = {};
+    for (let index = 0; index < routeSegments.length; index += 1) {
+      const expected = routeSegments[index];
+      const actual = requestedSegments[index];
+      if (expected.startsWith(':')) {
+        if (!actual) return null;
+        try {
+          params[expected.slice(1)] = decodeURIComponent(actual);
+        } catch {
+          throw new DomainError('INVALID_PATH', 'The request path is invalid');
+        }
+      } else if (expected !== actual) {
+        return null;
+      }
+    }
+    return params;
+  }
+
   match(method, path) {
     const requestedSegments = path.split('/').slice(1);
 
     for (const route of this.#routes) {
-      if (route.method !== method.toUpperCase() || route.segments.length !== requestedSegments.length) continue;
-
-      const params = {};
-      let matches = true;
-      for (let index = 0; index < route.segments.length; index += 1) {
-        const expected = route.segments[index];
-        const actual = requestedSegments[index];
-        if (expected.startsWith(':')) {
-          if (!actual) {
-            matches = false;
-            break;
-          }
-          try {
-            params[expected.slice(1)] = decodeURIComponent(actual);
-          } catch {
-            throw new DomainError('INVALID_PATH', 'The request path is invalid');
-          }
-        } else if (expected !== actual) {
-          matches = false;
-          break;
-        }
-      }
-      if (matches) return { handler: route.handler, params };
+      if (route.method !== method.toUpperCase()) continue;
+      const params = this.#matchSegments(route.segments, requestedSegments);
+      if (params) return { handler: route.handler, params };
     }
     return null;
+  }
+
+  allowedMethods(path) {
+    const requestedSegments = path.split('/').slice(1);
+    const methods = [];
+
+    for (const route of this.#routes) {
+      if (this.#matchSegments(route.segments, requestedSegments) && !methods.includes(route.method)) {
+        methods.push(route.method);
+      }
+    }
+    return methods;
   }
 }
