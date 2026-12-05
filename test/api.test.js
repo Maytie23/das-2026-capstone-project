@@ -289,17 +289,49 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         assert.equal((await call('GET', '/api/events?limit=5000')).body.limit, 100);
       });
 
+      it('accepts boolean availability filters and rejects malformed values', async () => {
+        const { tier } = await publishedEventWithTier(
+          { capacity: 1 },
+          { title: 'Sold Out Event', city: 'Lagos', startsAt: '2026-12-06T17:00:00Z' },
+        );
+        await book(ADA, tier.id, 1);
+
+        const availableTrue = await call('GET', '/api/events?onlyAvailable=true');
+        const availableOne = await call('GET', '/api/events?onlyAvailable=1');
+        const availableFalse = await call('GET', '/api/events?onlyAvailable=false');
+        const availableZero = await call('GET', '/api/events?onlyAvailable=0');
+        assert.ok(!titles(availableTrue).includes('Sold Out Event'));
+        assert.ok(titles(availableFalse).includes('Sold Out Event'));
+        assert.deepEqual(titles(availableOne), titles(availableTrue));
+        assert.deepEqual(titles(availableZero), titles(availableFalse));
+        assertError(await call('GET', '/api/events?onlyAvailable=maybe'), 400, 'VALIDATION');
+        assertError(await call('GET', '/api/events?onlyAvailable='), 400, 'VALIDATION');
+      });
+
       for (const query of ['limit=0', 'limit=-1', 'limit=abc', 'limit=2.5', 'offset=-1', 'offset=x']) {
         it(`rejects ${query} with VALIDATION`, async () => {
           assertError(await call('GET', `/api/events?${query}`), 400, 'VALIDATION');
         });
       }
 
-      for (const query of ['from=yesterday', 'maxPriceCents=12.5', 'maxPriceCents=abc', 'sort=random']) {
+      for (const query of [
+        'from=yesterday',
+        'maxPriceCents=12.5',
+        'maxPriceCents=abc',
+        'maxPriceCents=',
+        'sort=random',
+        'sort=',
+        'limit=',
+        'offset=',
+      ]) {
         it(`rejects ${query} with VALIDATION`, async () => {
           assertError(await call('GET', `/api/events?${query}`), 400, 'VALIDATION');
         });
       }
+
+      it('rejects unsupported query parameters with VALIDATION', async () => {
+        assertError(await call('GET', '/api/events?unknownFilter=value'), 400, 'VALIDATION');
+      });
     });
 
     describe('S06 book tickets', () => {
@@ -412,7 +444,7 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
       });
 
       it('refuses to cancel a paid booking for now, and a booking twice', async () => {
-        const { tier } = await publishedEventWithTier({ capacity: 3 });
+        const { event, tier } = await publishedEventWithTier({ capacity: 3 });
         const paid = (await book(ADA, tier.id, 1)).body;
         await pay(ADA, paid.reference);
         assertError(await call('POST', `/api/bookings/${paid.reference}/cancel`, { user: ADA }), 409, 'INVALID_STATE');
@@ -420,6 +452,7 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         const pending = (await book(ADA, tier.id, 1)).body;
         await call('POST', `/api/bookings/${pending.reference}/cancel`, { user: ADA });
         assertError(await call('POST', `/api/bookings/${pending.reference}/cancel`, { user: ADA }), 409, 'INVALID_TRANSITION');
+        assert.equal((await call('GET', `/api/events/${event.id}`)).body.tiers[0].seatsLeft, 2);
       });
 
       it("refuses to cancel someone else's booking", async () => {

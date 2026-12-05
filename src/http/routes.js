@@ -6,21 +6,48 @@
 
 import { createGuards } from './guards.js';
 import { openApiDocument } from './openapi.js';
+import { DomainError } from '../domain/errors.js';
 
 // Query strings are always text. Turn the number and flag fields into real
 // types, and let the domain rules decide whether they are valid.
 function toNumber(value) {
-  return value === undefined || value === '' ? undefined : Number(value);
+  if (value === undefined) return undefined;
+  return value.trim() === '' ? Number.NaN : Number(value);
 }
 
+function toBoolean(value) {
+  if (value === undefined) return undefined;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  return value;
+}
+
+const EVENT_SEARCH_PARAMETERS = new Set([
+  'q',
+  'city',
+  'from',
+  'to',
+  'maxPriceCents',
+  'onlyAvailable',
+  'sort',
+  'limit',
+  'offset',
+]);
+
 function searchCriteria(query) {
+  for (const parameter of Object.keys(query)) {
+    if (!EVENT_SEARCH_PARAMETERS.has(parameter)) {
+      throw new DomainError('VALIDATION', `Unsupported event query parameter: ${parameter}`);
+    }
+  }
+
   return {
     q: query.q,
     city: query.city,
     from: query.from,
     to: query.to,
     maxPriceCents: toNumber(query.maxPriceCents),
-    onlyAvailable: query.onlyAvailable === 'true' || query.onlyAvailable === '1',
+    onlyAvailable: toBoolean(query.onlyAvailable),
   };
 }
 
@@ -45,7 +72,7 @@ export function registerApiRoutes(router, { eventService, bookingService, authSe
 
   router.get('/api/events', async ({ query }) => ({
     status: 200,
-    body: await eventService.searchPublishedEventsPage(searchCriteria(query), query.sort || 'date', {
+    body: await eventService.searchPublishedEventsPage(searchCriteria(query), query.sort ?? 'date', {
       limit: toNumber(query.limit),
       offset: toNumber(query.offset),
     }),
