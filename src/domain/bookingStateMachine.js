@@ -22,7 +22,9 @@ export function canTransition(from, to) {
 
 export function assertTransition(from, to) {
   if (!canTransition(from, to)) {
-    throw new DomainError('INVALID_TRANSITION', `Cannot transition booking from ${from} to ${to}`);
+    const fromLabel = typeof from === 'string' ? from : from === null ? 'null' : `<${typeof from}>`;
+    const toLabel = typeof to === 'string' ? to : to === null ? 'null' : `<${typeof to}>`;
+    throw new DomainError('INVALID_TRANSITION', `Cannot transition booking from ${fromLabel} to ${toLabel}`);
   }
   return true;
 }

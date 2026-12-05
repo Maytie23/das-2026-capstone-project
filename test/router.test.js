@@ -22,4 +22,15 @@ describe('router', () => {
     assert.equal(router.match('GET', '/api/events/1/tickets'), null);
     assert.equal(router.match('GET', '/api/tickets/1'), null);
   });
+
+  it('lists methods for a matching route path and returns none for unknown paths', () => {
+    const router = new Router();
+    router.get('/health', () => {});
+    router.get('/api/events/:eventId', () => {});
+    router.post('/api/events/:id', () => {});
+
+    assert.deepEqual(router.allowedMethods('/health'), ['GET']);
+    assert.deepEqual(router.allowedMethods('/api/events/1'), ['GET', 'POST']);
+    assert.deepEqual(router.allowedMethods('/api/missing'), []);
+  });
 });
