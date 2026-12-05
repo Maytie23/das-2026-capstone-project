@@ -1,10 +1,12 @@
 import * as api from '../api.js';
 import { el, clear, formatMoney, formatDate } from '../ui.js';
+import { createLatestRequestRunner } from '../latestRequest.js';
 
 const form = document.querySelector('#filters');
 const list = document.querySelector('#events');
 const status = document.querySelector('#status');
 const citySelect = document.querySelector('#city');
+const runLatestRequest = createLatestRequestRunner();
 
 function readFilters() {
   const data = new FormData(form);
@@ -12,7 +14,10 @@ function readFilters() {
   return {
     q: data.get('q'),
     city: data.get('city'),
+    from: data.get('from') || undefined,
+    to: data.get('to') || undefined,
     sort: data.get('sort'),
+    onlyAvailable: data.get('onlyAvailable') === 'on',
     // The screen takes naira; the API takes whole cents. Convert once, here.
     maxPriceCents: maxNaira === '' ? undefined : Math.round(Number(maxNaira) * 100),
   };
@@ -35,17 +40,22 @@ function card(event) {
 async function load() {
   status.textContent = 'Loading events…';
   clear(list);
-  try {
-    const { events } = await api.listEvents(readFilters());
-    if (events.length === 0) {
-      status.textContent = 'No events match. Try changing the filters.';
-      return;
-    }
-    status.textContent = `${events.length} event(s) found`;
-    list.append(...events.map(card));
-  } catch (error) {
-    status.textContent = `Could not load events: ${error.message}`;
-  }
+  await runLatestRequest(
+    () => api.listEvents(readFilters()),
+    ({ events }) => {
+      clear(list);
+      if (events.length === 0) {
+        status.textContent = 'No events match. Try changing the filters.';
+        return;
+      }
+      status.textContent = `${events.length} event(s) found`;
+      list.append(...events.map(card));
+    },
+    (error) => {
+      clear(list);
+      status.textContent = `Could not load events: ${error.message}`;
+    },
+  );
 }
 
 async function fillCities() {
@@ -58,7 +68,7 @@ form.addEventListener('submit', (event) => {
   event.preventDefault();
   load();
 });
-for (const id of ['city', 'sort']) {
+for (const id of ['city', 'from', 'to', 'sort', 'onlyAvailable']) {
   document.querySelector(`#${id}`).addEventListener('change', load);
 }
 

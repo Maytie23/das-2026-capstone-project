@@ -40,3 +40,10 @@ export function formatCountdown(totalSeconds) {
   const seconds = String(safe % 60).padStart(2, '0');
   return `${minutes}:${seconds}`;
 }
+
+export function remainingSeconds(deadline, now = Date.now()) {
+  if (!Number.isFinite(deadline) || !Number.isFinite(now)) {
+    throw new TypeError('Countdown deadline and current time must be finite timestamps');
+  }
+  return Math.max(0, Math.ceil((deadline - now) / 1000));
+}

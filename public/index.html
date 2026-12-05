@@ -24,8 +24,16 @@
           <select id="city" name="city"><option value="">All cities</option></select>
         </div>
         <div class="field">
+          <label for="from">From date</label>
+          <input id="from" name="from" type="date">
+        </div>
+        <div class="field">
+          <label for="to">To date</label>
+          <input id="to" name="to" type="date">
+        </div>
+        <div class="field">
           <label for="maxPrice">Maximum price (₦)</label>
-          <input id="maxPrice" name="maxPrice" type="number" min="0" step="100" inputmode="numeric">
+          <input id="maxPrice" name="maxPrice" type="number" min="0" step="0.01" inputmode="decimal">
         </div>
         <div class="field">
           <label for="sort">Sort by</label>
@@ -34,6 +42,10 @@
             <option value="price">Price</option>
             <option value="availability">Availability</option>
           </select>
+        </div>
+        <div class="field">
+          <label for="onlyAvailable">Only events with tickets available</label>
+          <input id="onlyAvailable" name="onlyAvailable" type="checkbox">
         </div>
         <button type="submit" class="primary">Apply</button>
       </form>
