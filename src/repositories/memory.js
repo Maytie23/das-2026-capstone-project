@@ -78,6 +78,16 @@ export function createMemoryRepository() {
       return true;
     },
 
+    // There is no await between reserving seats and saving the booking.
+    async reserveSeatsAndInsertBooking(booking) {
+      const tier = tiers.get(booking.tierId);
+      if (!tier || tier.sold + booking.quantity > tier.capacity) return undefined;
+      const saved = copy(booking);
+      tier.sold += booking.quantity;
+      bookings.set(booking.reference, saved);
+      return copy(saved);
+    },
+
     async insertBooking(booking) {
       bookings.set(booking.reference, copy(booking));
       return copy(booking);

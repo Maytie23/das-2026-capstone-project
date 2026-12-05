@@ -116,6 +116,24 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
   const findEvent = (id) => toEvent(sql.findEvent.get(id));
   const findTier = (id) => toTier(sql.findTier.get(id));
   const findBooking = (reference) => toBooking(sql.findBookingByReference.get(reference));
+  const saveBooking = (booking) => {
+    sql.ensureUser.run(booking.userId);
+    sql.insertBooking.run(
+      booking.id,
+      booking.reference,
+      booking.userId,
+      booking.eventId,
+      booking.tierId,
+      booking.quantity,
+      booking.amountCents,
+      booking.status,
+      booking.chargeId ?? null,
+      booking.createdAt,
+      booking.paidAt ?? null,
+      booking.cancelledAt ?? null,
+    );
+    return findBooking(booking.reference);
+  };
 
   return {
     async insertUser(user) {
@@ -180,23 +198,31 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
       return sql.releaseSeats.run(quantity, tierId, quantity).changes === 1;
     },
 
+    // Reserve inventory and save its booking as one database operation.
+    async reserveSeatsAndInsertBooking(booking) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const reserved = sql.reserveSeats.run(
+          booking.quantity,
+          booking.tierId,
+          booking.quantity,
+        ).changes === 1;
+        if (!reserved) {
+          db.exec('ROLLBACK');
+          return undefined;
+        }
+
+        const saved = saveBooking(booking);
+        db.exec('COMMIT');
+        return saved;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
     async insertBooking(booking) {
-      sql.ensureUser.run(booking.userId);
-      sql.insertBooking.run(
-        booking.id,
-        booking.reference,
-        booking.userId,
-        booking.eventId,
-        booking.tierId,
-        booking.quantity,
-        booking.amountCents,
-        booking.status,
-        booking.chargeId ?? null,
-        booking.createdAt,
-        booking.paidAt ?? null,
-        booking.cancelledAt ?? null,
-      );
-      return findBooking(booking.reference);
+      return saveBooking(booking);
     },
     async findBookingByReference(reference) {
       return findBooking(reference);

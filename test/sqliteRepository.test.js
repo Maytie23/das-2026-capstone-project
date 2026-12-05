@@ -88,6 +88,33 @@ describe('SQLite repository', () => {
     assert.equal((await repository.findTier(tier.id)).sold, 0);
     repository.close();
   });
+
+  it('rolls back the seat reservation and user row if booking insertion fails', async () => {
+    const db = openDatabase();
+    const repository = createSqliteRepository({ db });
+    try {
+      const { events, bookings } = services(repository);
+      const { tier } = await publishedTier(events, { capacity: 1 });
+      db.exec(`
+        CREATE TRIGGER reject_booking_insert
+        BEFORE INSERT ON bookings
+        BEGIN
+          SELECT RAISE(ABORT, 'booking insert blocked for test');
+        END;
+      `);
+
+      await assert.rejects(
+        bookings.book('ada', { tierId: tier.id, quantity: 1 }),
+        /booking insert blocked for test/,
+      );
+
+      assert.equal((await repository.findTier(tier.id)).sold, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM bookings WHERE tier_id = ?').get(tier.id).count, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM users WHERE id = ?').get('ada').count, 0);
+    } finally {
+      repository.close();
+    }
+  });
 });
 
 describe('database constraints', () => {
