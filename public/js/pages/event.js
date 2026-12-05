@@ -1,9 +1,18 @@
 import * as api from '../api.js';
-import { el, clear, formatMoney, formatDate, formatCountdown } from '../ui.js';
+import { el, clear, formatMoney, formatDate, formatCountdown, remainingSeconds } from '../ui.js';
 
 const page = document.querySelector('#page');
 const eventId = new URLSearchParams(location.search).get('id');
 let countdownTimer = null;
+
+function clearCountdownTimer() {
+  if (countdownTimer !== null) clearInterval(countdownTimer);
+  countdownTimer = null;
+}
+
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted) clearCountdownTimer();
+}, { once: true });
 
 function showError(message) {
   clear(page);
@@ -14,7 +23,7 @@ function showError(message) {
 }
 
 async function showEvent(notice) {
-  clearInterval(countdownTimer);
+  clearCountdownTimer();
   clear(page);
   page.append(el('p', { role: 'status', class: 'status', text: 'Loading…' }));
   let event;
@@ -108,37 +117,60 @@ function showCheckout(event, tier, booking) {
   ]);
 
   // Count down to a fixed time, so a sleeping tab still shows the right number.
-  const holdUntil = new Date(booking.holdUntil).getTime();
+  const holdUntil = Date.parse(booking.holdUntil);
   let expired = false;
+  let paymentInProgress = false;
+
+  function expireHold(message = 'The seats are no longer held. Please start again.') {
+    if (expired) return;
+    expired = true;
+    clearCountdownTimer();
+    timer.textContent = 'Your hold has ended.';
+    payButton.disabled = true;
+    errorBox.textContent = message;
+    checkout.append(el('p', {}, [el('a', { href: `/event?id=${encodeURIComponent(event.id)}`, text: 'Start again' })]));
+  }
+
   function tick() {
-    const seconds = Math.ceil((holdUntil - Date.now()) / 1000);
-    if (seconds <= 0) {
-      expired = true;
-      clearInterval(countdownTimer);
-      timer.textContent = 'Your hold has ended.';
-      payButton.disabled = true;
-      errorBox.textContent = 'The seats are no longer held. Please start again.';
-      checkout.append(el('p', {}, [el('a', { href: `/event?id=${encodeURIComponent(event.id)}`, text: 'Start again' })]));
+    if (!Number.isFinite(holdUntil)) {
+      expireHold('The hold time could not be verified. Please start again.');
+      timer.textContent = 'The hold time could not be verified.';
+      return;
+    }
+    const seconds = remainingSeconds(holdUntil);
+    if (seconds === 0) {
+      expireHold();
       return;
     }
     timer.textContent = `Seats held for ${formatCountdown(seconds)}`;
   }
   tick();
-  countdownTimer = setInterval(tick, 1000);
+  if (!expired) countdownTimer = setInterval(tick, 1000);
 
   form.addEventListener('submit', async (submitEvent) => {
     submitEvent.preventDefault();
-    if (expired) return;
+    if (expired || paymentInProgress) return;
+    if (!Number.isFinite(holdUntil) || Date.now() >= holdUntil) {
+      expireHold();
+      return;
+    }
     errorBox.textContent = '';
+    paymentInProgress = true;
     payButton.disabled = true;
     try {
       const paid = await api.pay(booking.reference, select.value);
-      clearInterval(countdownTimer);
+      clearCountdownTimer();
       showConfirmation(event, tier, paid);
     } catch (error) {
-      errorBox.textContent =
-        error.code === 'PAYMENT_DECLINED' ? 'Your card was declined. You can try again.' : `Payment failed: ${error.message}`;
-      payButton.disabled = false; // the booking stays pending, so the user can retry
+      if (error.code === 'HOLD_EXPIRED' || expired || Date.now() >= holdUntil) {
+        expireHold();
+      } else {
+        errorBox.textContent =
+          error.code === 'PAYMENT_DECLINED' ? 'Your card was declined. You can try again.' : `Payment failed: ${error.message}`;
+        payButton.disabled = false;
+      }
+    } finally {
+      paymentInProgress = false;
     }
   });
 
