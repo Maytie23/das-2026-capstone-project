@@ -2,9 +2,9 @@
 //
 // Overselling (Build 5): in Build 4 we read the tier, checked for room, and then
 // saved `sold + quantity`. With an `await` between the read and the save, fifty
-// requests could all read "1 seat left" and all succeed. Now the repository
-// checks and takes the seats in one atomic step (`reserveSeats`), and the
-// number of rows it changed tells us whether we won the seat.
+// requests could all read "1 seat left" and all succeed. The repository now
+// reserves seats and inserts the booking atomically, and the changed-row count
+// tells SQLite whether the request won the seat.
 
 import { assertTransition } from '../domain/bookingStateMachine.js';
 import { DomainError } from '../domain/errors.js';
@@ -52,13 +52,6 @@ export function createBookingService({ repository, paymentGateway, now = () => n
         throw new DomainError('INVALID_STATE', 'This event is not open for booking');
       }
 
-      // One atomic step decides who gets the seats. No check before it: a check
-      // here would read a number that may already be out of date.
-      if (!(await repository.reserveSeats(tierId, quantity))) {
-        // Read again only to say how many seats are left in the message.
-        throw soldOutError((await repository.findTier(tierId)) ?? tier);
-      }
-
       const booking = {
         id: newId(),
         reference: await uniqueReference(),
@@ -70,13 +63,9 @@ export function createBookingService({ repository, paymentGateway, now = () => n
         status: 'pending',
         createdAt: now().toISOString(),
       };
-      try {
-        return toPublicBooking(await repository.insertBooking(booking));
-      } catch (error) {
-        // The seats are ours but the booking was not saved: give them back.
-        await repository.releaseSeats(tierId, quantity);
-        throw error;
-      }
+      const saved = await repository.reserveSeatsAndInsertBooking(booking);
+      if (!saved) throw soldOutError((await repository.findTier(tierId)) ?? tier);
+      return toPublicBooking(saved);
     },
 
     // The caller's own bookings, newest first, each with enough about the event

@@ -7,6 +7,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { openDatabase } from '../src/db/connection.js';
 import { DomainError } from '../src/domain/errors.js';
 import { createMockPaymentGateway } from '../src/lib/mockPaymentGateway.js';
@@ -28,8 +31,12 @@ async function setUp(repository, { capacity, alreadySold }) {
 }
 
 async function race(bookings, tierId, quantity = 1) {
+  const pool = Array.isArray(bookings) ? bookings : [bookings];
   const results = await Promise.allSettled(
-    Array.from({ length: ATTENDEES }, (_, i) => bookings.book(`attendee-${i}`, { tierId, quantity })),
+    Array.from(
+      { length: ATTENDEES },
+      (_, i) => pool[i % pool.length].book(`attendee-${i}`, { tierId, quantity }),
+    ),
   );
   const succeeded = results
     .map((result, i) => ({ ...result, userId: `attendee-${i}` }))
@@ -43,22 +50,37 @@ async function race(bookings, tierId, quantity = 1) {
 }
 
 describe('S08: the last ticket is sold to only one person (SQLite)', () => {
-  it('50 attendees at the same moment for 1 seat: exactly 1 succeeds and 49 get SOLD_OUT', async () => {
-    const db = openDatabase();
-    const repository = createSqliteRepository({ db });
-    const { bookings, tier } = await setUp(repository, { capacity: 10, alreadySold: 9 });
+  it('50 simultaneous requests across SQLite connections yield one last-seat booking', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ticketing-oversell-'));
+    let repository;
+    let secondRepository;
+    try {
+      const path = join(directory, 'ticketing.db');
+      const db = openDatabase(path);
+      repository = createSqliteRepository({ db });
+      secondRepository = createSqliteRepository({ path });
+      const { bookings, tier } = await setUp(repository, { capacity: 10, alreadySold: 9 });
+      const secondBookings = createBookingService({
+        repository: secondRepository,
+        paymentGateway: createMockPaymentGateway(),
+      });
 
-    const { succeeded, failed } = await race(bookings, tier.id);
+      const { succeeded, failed } = await race([bookings, secondBookings], tier.id);
 
-    assert.equal(succeeded.length, 1);
-    assert.equal(failed.length, 49);
-    const saved = await repository.findTier(tier.id);
-    assert.equal(saved.sold, saved.capacity);
-    // Count the bookings themselves too: a lost update can leave `sold` looking
-    // right while far too many bookings exist.
-    const { count } = db.prepare('SELECT COUNT(*) AS count FROM bookings WHERE tier_id = ?').get(tier.id);
-    assert.equal(count, 10);
-    repository.close();
+      assert.equal(succeeded.length, 1);
+      assert.equal(failed.length, 49);
+      const saved = await repository.findTier(tier.id);
+      assert.ok(saved.sold >= 0);
+      assert.ok(saved.sold <= saved.capacity);
+      assert.equal(saved.sold, saved.capacity);
+      // Count bookings too: a lost update can leave `sold` looking right.
+      const { count } = db.prepare('SELECT COUNT(*) AS count FROM bookings WHERE tier_id = ?').get(tier.id);
+      assert.equal(count, 10);
+    } finally {
+      if (repository) repository.close();
+      if (secondRepository) secondRepository.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('never sells more seats than the capacity when people ask for several at once', async () => {
