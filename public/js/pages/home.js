@@ -24,16 +24,15 @@ function readFilters() {
 }
 
 function card(event) {
-  const prices = event.tiers.map((t) => t.priceCents);
-  const left = event.tiers.reduce((sum, t) => sum + t.seatsLeft, 0);
+  const hasPrice = Number.isSafeInteger(event.minPriceCents);
   return el('li', { class: 'card' }, [
     el('h2', {}, [el('a', { href: `/event?id=${encodeURIComponent(event.id)}`, text: event.title })]),
     el('p', { class: 'meta', text: `${event.city} · ${event.venue}` }),
     el('p', { class: 'meta', text: formatDate(event.startsAt) }),
-    el('p', { class: 'price', text: `From ${formatMoney(Math.min(...prices))}` }),
-    left === 0
+    el('p', { class: 'price', text: hasPrice ? `From ${formatMoney(event.minPriceCents)}` : 'Price not available' }),
+    event.seatsLeft === 0
       ? el('p', { class: 'badge badge-soldout', text: 'Sold out' })
-      : el('p', { class: 'meta', text: `${left} seats left` }),
+      : el('p', { class: 'meta', text: `${event.seatsLeft} seats left` }),
   ]);
 }
 
@@ -59,9 +58,13 @@ async function load() {
 }
 
 async function fillCities() {
-  const { events } = await api.listEvents();
-  const cities = [...new Set(events.map((e) => e.city))].sort();
-  citySelect.append(...cities.map((city) => el('option', { value: city, text: city })));
+  try {
+    const { events } = await api.listEvents();
+    const cities = [...new Set(events.map((e) => e.city))].sort();
+    citySelect.append(...cities.map((city) => el('option', { value: city, text: city })));
+  } catch (error) {
+    status.textContent = `Could not load event cities: ${error.message}`;
+  }
 }
 
 form.addEventListener('submit', (event) => {

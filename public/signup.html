@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign up | Event Ticketing</title>
+    <link rel="stylesheet" href="/css/styles.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">Event Ticketing</a>
+      <nav id="account-navigation" aria-label="Account navigation"></nav>
+      <a href="/docs">API docs</a>
+    </header>
+    <main class="auth-main">
+      <h1>Create an account</h1>
+      <form id="signup-form" class="auth-form">
+        <div class="field">
+          <label for="name">Name</label>
+          <input id="name" name="name" type="text" autocomplete="name" required>
+        </div>
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" required>
+        </div>
+        <div class="field">
+          <label for="password">Password (at least 8 characters)</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>
+        </div>
+        <div class="field">
+          <label for="confirm-password">Confirm password</label>
+          <input id="confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>
+        </div>
+        <div class="field">
+          <label for="role">Account type</label>
+          <select id="role" name="role">
+            <option value="attendee" selected>Attendee</option>
+            <option value="organizer">Organizer</option>
+          </select>
+        </div>
+        <p id="form-message" class="error" role="alert" aria-live="polite"></p>
+        <button type="submit" class="primary">Sign up</button>
+      </form>
+      <p>Already have an account? <a id="login-link" href="/login">Log in</a>.</p>
+    </main>
+    <script type="module" src="/js/navigation.js"></script>
+    <script type="module" src="/js/pages/signup.js"></script>
+  </body>
+</html>

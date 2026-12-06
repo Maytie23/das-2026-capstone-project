@@ -11,6 +11,23 @@
 - One attendee cannot read another attendee's booking, and one organizer cannot edit another organizer's event.
 - `npm test` includes login, bad-token and wrong-role tests.
 
+## Current frontend workflow
+
+Sign up or log in at `/signup` or `/login`. New accounts default to the
+attendee role; the signup form also offers organizer registration. The browser
+keeps only the returned bearer token in `sessionStorage` and retrieves the
+current role from `GET /api/auth/me`. Navigation and page-level role checks
+improve the experience, but the API remains authoritative for roles and
+ownership.
+
+Organizers manage their own drafts and published events at `/organizer`.
+Attendees book from published event details and view their own bookings at
+`/tickets`. Checkout uses the existing mock payment tokens; it does not accept
+or process real card details. The countdown is a display estimate only.
+
+Build 7 does not implement real payments, refunds, waitlist offers, server-side
+hold expiry, or inventory release on expiry. These remain later-build work.
+
 ## User stories in this build
 
 S02 to S04 get organizer screens, with the criteria from Build 2.
@@ -59,6 +76,29 @@ Criteria: see [Build 2](build-2.md). They must now also pass on the screen.
 ### S04: As an organizer, I want to publish and unpublish an event, so that I control when it goes public
 
 Criteria: see [Build 2](build-2.md). They must now also pass on the screen.
+
+## Stage 3: Attendee bookings
+
+The vanilla frontend uses the existing attendee-protected booking contracts:
+`POST /api/bookings` with `tierId` and `quantity`, `POST
+/api/bookings/:reference/pay` with `paymentToken`, and `GET /api/bookings` for
+the signed-in attendee's own bookings. The My Tickets screen displays event
+and tier details returned by the API; ownership and role authorization remain
+server-enforced.
+
+Login return destinations are limited to same-origin event detail pages and
+My Tickets. The checkout's ten-minute countdown is a display estimate derived
+from `createdAt`; it does not prevent payment, expire a booking, or release
+inventory. Those server behaviors are not part of this stage.
+
+## Stage 4: Organizer dashboard
+
+The organizer dashboard uses `GET /api/my/events` and the existing
+`POST /api/events`, `/api/events/:id/tiers`, `/api/events/:id/publish`, and
+`/api/events/:id/unpublish` endpoints. Event ownership and role authorization
+remain enforced by the API. Event prices entered in naira are converted to
+whole kobo (cents) without floating-point rounding; publication state is
+refreshed from the server after each successful change.
 
 ## AI prompt
 
