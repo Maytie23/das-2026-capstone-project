@@ -84,7 +84,7 @@ const combinedFilterEvents = [
 
 mockEvents.push(...tieEvents);
 const mockEventsWithFixtures = structuredClone(mockEvents);
-const { listEvents } = await import('../public/js/api.js');
+const { listEvents } = await import('./mockApi.js');
 
 function assertMockEventsUnchanged() {
   assert.deepEqual(mockEvents, mockEventsWithFixtures);
@@ -184,7 +184,7 @@ describe('mock event API discovery', () => {
     const originalLength = mockEvents.length;
     mockEvents.push(...combinedFilterEvents);
     try {
-      const { listEvents: listCombinedEvents } = await import('../public/js/api.js?combined-filter-test');
+      const { listEvents: listCombinedEvents } = await import('./mockApi.js?combined-filter-test');
       const isolated = await listCombinedEvents({
         q: 'Discovery',
         city: 'Lagos',

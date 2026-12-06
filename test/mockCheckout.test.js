@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatCountdown, remainingSeconds } from '../public/js/ui.js';
 
-const api = await import('../public/js/api.js?checkout-tests');
+const api = await import('./mockApi.js?checkout-tests');
 
 async function createBooking(quantity = 1) {
   return api.createBooking({ tierId: 'tier-food-entry', quantity });

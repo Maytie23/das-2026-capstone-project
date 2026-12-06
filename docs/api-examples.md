@@ -136,7 +136,17 @@ curl -s http://localhost:3000/api/events/$EVENT_ID
 
 `200` with the event and its tiers, including `seatsLeft` for each.
 
-## 6. Book tickets (attendee)
+## 6. List your bookings (attendee)
+
+The response contains only the signed-in attendee's bookings, with event and
+ticket-tier display details.
+
+```bash
+curl -s http://localhost:3000/api/bookings \
+  -H "Authorization: Bearer $ATTENDEE_TOKEN"
+```
+
+## 7. Book tickets (attendee)
 
 ```bash
 curl -s -X POST http://localhost:3000/api/bookings \
@@ -150,14 +160,14 @@ curl -s -X POST http://localhost:3000/api/bookings \
 REF=paste-the-reference-here
 ```
 
-## 7. View a booking (the attendee who made it)
+## 8. View a booking (the attendee who made it)
 
 ```bash
 curl -s http://localhost:3000/api/bookings/$REF \
   -H "Authorization: Bearer $ATTENDEE_TOKEN"
 ```
 
-## 8. Pay for a booking (the attendee who made it)
+## 9. Pay for a booking (the attendee who made it)
 
 The mock gateway never sees a card number. It takes a payment token instead:
 `tok_success` pays, `tok_declined` is declined.
@@ -180,7 +190,7 @@ curl -s -X POST http://localhost:3000/api/bookings/$REF/pay \
 
 Paying again gets `409 INVALID_TRANSITION`, and the card is not charged a second time.
 
-## 9. Cancel an unpaid booking (the attendee who made it)
+## 10. Cancel an unpaid booking (the attendee who made it)
 
 Make a second booking as in step 6 and copy its new reference into `REF` before
 running the cancellation call. Its seats go back to the tier.

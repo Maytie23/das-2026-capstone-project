@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Log in | Event Ticketing</title>
+    <link rel="stylesheet" href="/css/styles.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">Event Ticketing</a>
+      <nav id="account-navigation" aria-label="Account navigation"></nav>
+      <a href="/docs">API docs</a>
+    </header>
+    <main class="auth-main">
+      <h1>Log in</h1>
+      <form id="login-form" class="auth-form">
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <p id="form-message" class="error" role="alert" aria-live="polite"></p>
+        <button type="submit" class="primary">Log in</button>
+      </form>
+      <p>New here? <a id="signup-link" href="/signup">Create an account</a>.</p>
+    </main>
+    <script type="module" src="/js/navigation.js"></script>
+    <script type="module" src="/js/pages/login.js"></script>
+  </body>
+</html>

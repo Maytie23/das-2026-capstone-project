@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>My Tickets | Event Ticketing</title>
+    <link rel="stylesheet" href="/css/styles.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">Event Ticketing</a>
+      <nav id="account-navigation" aria-label="Account navigation"></nav>
+      <a href="/docs">API docs</a>
+    </header>
+    <main id="tickets-page">
+      <h1>My Tickets</h1>
+      <p id="ticket-status" class="status" role="status">Loading your tickets…</p>
+      <ul id="ticket-list" class="ticket-list"></ul>
+    </main>
+    <script type="module" src="/js/navigation.js"></script>
+    <script type="module" src="/js/pages/tickets.js"></script>
+  </body>
+</html>
