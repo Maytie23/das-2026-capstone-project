@@ -15,7 +15,7 @@ export function summarizeEvent(event, tiers) {
     status: event.status,
     tierCount: tiers.length,
     minPriceCents: tiers.length ? Math.min(...tiers.map((t) => t.priceCents)) : null,
-    seatsLeft: tiers.reduce((total, t) => total + (t.capacity - t.sold), 0),
+    seatsLeft: tiers.reduce((total, t) => total + (t.capacity - t.sold - (t.offeredQuantity ?? 0)), 0),
   };
 }
 

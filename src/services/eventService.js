@@ -43,7 +43,10 @@ export function createEventService({ repository }) {
     return {
       ...summarizeEvent(event, tiers),
       organizerId: event.organizerId,
-      tiers: tiers.map((tier) => ({ ...tier, seatsLeft: tier.capacity - tier.sold })),
+      tiers: tiers.map((tier) => {
+        const { offeredQuantity, ...publicTier } = tier;
+        return { ...publicTier, seatsLeft: tier.capacity - tier.sold - (tier.offeredQuantity ?? 0) };
+      }),
     };
   }
 
@@ -75,9 +78,11 @@ export function createEventService({ repository }) {
         priceCents: requireWholeNumber(priceCents, 'priceCents', 0),
         capacity: requireWholeNumber(capacity, 'capacity', 1),
         sold: 0,
+        offeredQuantity: 0,
       };
       const saved = await repository.insertTier(tier);
-      return { ...saved, seatsLeft: saved.capacity - saved.sold };
+      const { offeredQuantity, ...publicTier } = saved;
+      return { ...publicTier, seatsLeft: saved.capacity - saved.sold - (saved.offeredQuantity ?? 0) };
     },
 
     async publishEvent(actorId, eventId) {

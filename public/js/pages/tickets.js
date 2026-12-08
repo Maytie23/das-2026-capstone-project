@@ -2,7 +2,151 @@ import * as api from '../api.js';
 import { authPageUrl } from '../authForm.js';
 import { renderBookingList } from '../bookingUi.js';
 import { session } from '../session.js';
-import { clear, el } from '../ui.js';
+import { clear, el, formatMoney } from '../ui.js';
+
+function cancellationErrorMessage(error) {
+  switch (error?.code) {
+    case 'EVENT_STARTED':
+      return 'The event has started. A new refund cannot be initiated.';
+    case 'REFUND_FAILED':
+      return 'The refund failed and your booking is unchanged. You can retry cancellation before the event starts.';
+    case 'BOOKING_EXPIRED':
+      return 'This unpaid booking has expired and cannot be cancelled.';
+    case 'FORBIDDEN':
+      return 'Only the attendee who owns this booking can cancel it.';
+    case 'INVALID_TRANSITION':
+      return 'This booking has already changed and can no longer be cancelled.';
+    case 'NETWORK_ERROR':
+      return 'Could not connect to the server. Check your connection and try again.';
+    default:
+      return 'Could not complete the cancellation. Please try again.';
+  }
+}
+
+function cancellationActions(booking, updateBooking) {
+  const actions = el('div', { class: 'cancellation-actions' });
+  const reviewButton = el('button', {
+    type: 'button',
+    class: 'secondary',
+    text: 'Review cancellation',
+  });
+  const message = el('p', { class: 'status', role: 'status', text: '' });
+  actions.append(reviewButton, message);
+
+  let busy = false;
+  let completed = false;
+  let preview;
+  let refundLine;
+  let confirmButton;
+  let keepButton;
+
+  function redirectForAuthentication(error) {
+    if (error?.status === 401 || error?.code === 'UNAUTHENTICATED') {
+      location.assign(authPageUrl('/login', '/tickets'));
+      return true;
+    }
+    return false;
+  }
+
+  reviewButton.addEventListener('click', async () => {
+    if (busy || completed) return;
+    busy = true;
+    reviewButton.disabled = true;
+    message.textContent = 'Loading refund preview…';
+    try {
+      preview = await api.previewCancellation(booking.reference);
+      if (!Number.isSafeInteger(preview?.refundAmountCents) || preview.refundAmountCents < 0) {
+        throw new Error('The server returned an invalid cancellation preview.');
+      }
+      refundLine = el('p', {
+        class: 'refund-amount',
+        text: `Refund preview: ${formatMoney(preview.refundAmountCents)}`,
+      });
+      confirmButton = el('button', {
+        type: 'button',
+        class: 'primary',
+        text: 'Confirm cancellation',
+      });
+      keepButton = el('button', {
+        type: 'button',
+        class: 'secondary',
+        text: 'Keep booking',
+      });
+      actions.append(refundLine, confirmButton, keepButton);
+      message.textContent = "A first cancellation uses the server's current time and policy. A retry reuses any amount already prepared. If the amount changes before confirmation, review and confirm the updated amount.";
+      reviewButton.hidden = true;
+
+      confirmButton.addEventListener('click', async () => {
+        if (busy || completed || !preview) return;
+        busy = true;
+        confirmButton.disabled = true;
+        keepButton.disabled = true;
+        try {
+          const result = await api.cancelBooking(booking.reference, preview.refundAmountCents);
+          completed = true;
+          updateBooking(result);
+          const refundAmountCents = Number.isSafeInteger(result.refundAmountCents)
+            ? result.refundAmountCents
+            : 0;
+          message.textContent = `${result.status === 'refunded' ? 'Refunded' : 'Cancelled'}: ${formatMoney(refundAmountCents)}.`;
+          confirmButton.hidden = true;
+          keepButton.hidden = true;
+        } catch (error) {
+          if (redirectForAuthentication(error)) return;
+          if (error?.code === 'REFUND_AMOUNT_CHANGED') {
+            const updatedAmount = error.details?.refundAmountCents;
+            if (Number.isSafeInteger(updatedAmount) && updatedAmount >= 0) {
+              preview = { ...preview, refundAmountCents: updatedAmount };
+              refundLine.textContent = `Updated refund preview: ${formatMoney(updatedAmount)}`;
+              message.textContent = 'The cancellation was not submitted because the amount changed. Review the updated amount and confirm again.';
+              confirmButton.textContent = 'Confirm cancellation';
+              confirmButton.disabled = false;
+              keepButton.disabled = false;
+            } else {
+              message.textContent = 'The refund amount changed, but the updated amount could not be loaded. Review the cancellation again before confirming.';
+              confirmButton.disabled = true;
+              keepButton.disabled = false;
+            }
+          } else {
+            message.textContent = cancellationErrorMessage(error);
+            if (error?.code === 'REFUND_FAILED') {
+              confirmButton.textContent = 'Retry cancellation';
+              confirmButton.disabled = false;
+              keepButton.disabled = false;
+            } else if (error?.code === 'EVENT_STARTED' || error?.code === 'BOOKING_EXPIRED') {
+              confirmButton.disabled = true;
+              keepButton.disabled = false;
+            } else {
+              confirmButton.disabled = false;
+              keepButton.disabled = false;
+            }
+          }
+        } finally {
+          busy = false;
+        }
+      });
+      keepButton.addEventListener('click', () => {
+        if (busy || completed) return;
+        preview = undefined;
+        refundLine.remove();
+        confirmButton.remove();
+        keepButton.remove();
+        reviewButton.hidden = false;
+        reviewButton.disabled = false;
+        message.textContent = '';
+      });
+    } catch (error) {
+      if (redirectForAuthentication(error)) return;
+      message.textContent = cancellationErrorMessage(error);
+      reviewButton.disabled = error?.code === 'EVENT_STARTED' || error?.code === 'BOOKING_EXPIRED';
+    } finally {
+      busy = false;
+      if (!completed && !reviewButton.hidden && !reviewButton.disabled) reviewButton.disabled = false;
+    }
+  });
+
+  return actions;
+}
 
 const status = document.querySelector('#ticket-status');
 const list = document.querySelector('#ticket-list');
@@ -37,13 +181,39 @@ async function loadTickets() {
       showMessage('The server returned an unexpected ticket list. Please try again later.');
       return;
     }
+    let waitlist = { entries: [], offers: [] };
+    try {
+      waitlist = await api.listWaitlist();
+    } catch {
+      // Booking list remains available even if waitlist status cannot be loaded.
+    }
+    const activeOffers = waitlist.offers?.filter((offer) => offer.status === 'active') ?? [];
+    if (activeOffers.length > 0) {
+      status.textContent = `${activeOffers.length} active waitlist offer(s)`;
+    }
     if (result.bookings.length === 0) {
       clear(list);
-      status.textContent = 'You do not have any bookings yet.';
+      if (activeOffers.length === 0) status.textContent = 'You do not have any bookings yet.';
       list.append(el('li', {}, [el('a', { href: '/', text: 'Browse events' })]));
+      for (const offer of activeOffers) {
+        list.append(el('li', { class: 'ticket-card' }, [
+          el('h2', { text: 'Active waitlist offer' }),
+          el('p', { text: `Quantity: ${offer.quantity}` }),
+          el('p', { class: 'meta', text: `Expires: ${offer.expiresAt}` }),
+          el('p', {}, [el('a', { href: '/', text: 'View events to accept or decline' })]),
+        ]));
+      }
       return;
     }
-    const count = renderBookingList(list, result.bookings);
+    const count = renderBookingList(list, result.bookings, cancellationActions);
+    for (const offer of activeOffers) {
+      list.append(el('li', { class: 'ticket-card' }, [
+        el('h2', { text: 'Active waitlist offer' }),
+        el('p', { text: `Quantity: ${offer.quantity}` }),
+        el('p', { class: 'meta', text: `Expires: ${offer.expiresAt}` }),
+        el('p', {}, [el('a', { href: '/', text: 'View events to accept or decline' })]),
+      ]));
+    }
     status.textContent = `${count} booking(s)`;
   } catch (error) {
     if (error?.status === 401 || error?.code === 'UNAUTHENTICATED') {

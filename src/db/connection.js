@@ -25,9 +25,40 @@ export function openDatabase(path = MEMORY) {
     db.exec('PRAGMA busy_timeout = 5000;');
   }
   db.exec(SCHEMA);
+  const tierColumns = db.prepare('PRAGMA table_info(ticket_tiers)').all().map((column) => column.name);
+  if (!tierColumns.includes('offered_quantity')) {
+    db.exec(`ALTER TABLE ticket_tiers ADD COLUMN offered_quantity INTEGER NOT NULL DEFAULT 0 CHECK (
+      typeof(offered_quantity) = 'integer' AND offered_quantity >= 0
+    )`);
+  }
   // A database made before Build 9 has no password_hash column. CREATE TABLE IF
   // NOT EXISTS does not change an existing table, so add the column here.
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((column) => column.name);
   if (!userColumns.includes('password_hash')) db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT');
+  const bookingColumns = db.prepare('PRAGMA table_info(bookings)').all().map((column) => column.name);
+  if (!bookingColumns.includes('payment_in_progress')) {
+    db.exec(`ALTER TABLE bookings ADD COLUMN payment_in_progress INTEGER NOT NULL DEFAULT 0 CHECK (
+      typeof(payment_in_progress) = 'integer' AND payment_in_progress IN (0, 1)
+    )`);
+  }
+  if (!bookingColumns.includes('payment_attempt_id')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN payment_attempt_id TEXT');
+  }
+  if (!bookingColumns.includes('expired_at')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN expired_at TEXT');
+  }
+  if (!bookingColumns.includes('refund_amount_cents')) {
+    db.exec(`ALTER TABLE bookings ADD COLUMN refund_amount_cents INTEGER CHECK (
+      refund_amount_cents IS NULL
+      OR (typeof(refund_amount_cents) = 'integer' AND refund_amount_cents >= 0)
+    )`);
+  }
+  if (!bookingColumns.includes('refunded_at')) db.exec('ALTER TABLE bookings ADD COLUMN refunded_at TEXT');
+  if (!bookingColumns.includes('refund_gateway_refund_id')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN refund_gateway_refund_id TEXT');
+  }
+  if (!bookingColumns.includes('refund_gateway_succeeded_at')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN refund_gateway_succeeded_at TEXT');
+  }
   return db;
 }

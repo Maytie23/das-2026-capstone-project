@@ -7,6 +7,7 @@ import { newId, referenceCode } from './ids.js';
 import { Queue } from './waitlistQueue.js';
 import { DomainError } from './errors.js';
 import { summarizeEvent } from './eventSearch.js';
+import { createClock } from '../lib/clock.js';
 import {
   MAX_TICKETS_PER_BOOKING,
   assertSeatsAvailable,
@@ -99,13 +100,13 @@ export function listEventSummaries(store, { publishedOnly = true } = {}) {
     .map((event) => summarizeEvent(event, event.tierIds.map((id) => store.tiers.get(id))));
 }
 
-export function bookTickets(store, tierId, userId, quantity) {
+export function bookTickets(store, tierId, userId, quantity, clock = createClock()) {
   const tier = getTier(store, tierId);
   requireText(userId, 'User id');
   requireQuantity(quantity);
   assertSeatsAvailable(tier, quantity);
 
-  tier.sold += quantity;
+  const createdAt = clock.now().toISOString();
 
   let reference;
   do {
@@ -120,8 +121,9 @@ export function bookTickets(store, tierId, userId, quantity) {
     quantity,
     amountCents: tier.priceCents * quantity,
     status: 'pending',
-    createdAt: new Date().toISOString(),
+    createdAt,
   };
+  tier.sold += quantity;
   store.bookings.set(booking.id, booking);
   store.bookingsByReference.set(reference, booking);
   return booking;
@@ -150,10 +152,13 @@ export function joinWaitlist(store, tierId, userId, quantity) {
   const tier = getTier(store, tierId);
   requireText(userId, 'User id');
   requireQuantity(quantity);
-  if (seatsLeft(tier) >= quantity) {
+  if (tier.sold < tier.capacity) {
     throw new DomainError('NOT_SOLD_OUT', 'Seats are available, so book them instead');
   }
   const queue = store.waitlists.get(tierId);
+  if (queue.toArray().some((entry) => entry.userId === userId)) {
+    throw new DomainError('ALREADY_ON_WAITLIST', 'Attendee is already on the waitlist');
+  }
   queue.enqueue({ userId, quantity });
   return { position: queue.size };
 }

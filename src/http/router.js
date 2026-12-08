@@ -22,6 +22,10 @@ export class Router {
     return this.add('POST', path, handler);
   }
 
+  delete(path, handler) {
+    return this.add('DELETE', path, handler);
+  }
+
   #matchSegments(routeSegments, requestedSegments) {
     if (routeSegments.length !== requestedSegments.length) return null;
 

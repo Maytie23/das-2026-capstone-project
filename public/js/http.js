@@ -1,9 +1,10 @@
 export class ApiError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, details) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -51,6 +52,7 @@ export async function requestJson(fetchImpl, path, {
       response.status,
       typeof error?.code === 'string' ? error.code : 'HTTP_ERROR',
       typeof error?.message === 'string' ? error.message : 'The request failed.',
+      error && typeof error === 'object' ? error : undefined,
     );
   }
 

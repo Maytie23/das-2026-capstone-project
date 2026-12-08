@@ -3,7 +3,7 @@
 import { ApiError, requestJson } from './http.js';
 import { session as defaultSession } from './session.js';
 
-const DISPLAY_HOLD_MS = 10 * 60 * 1000;
+const DISPLAY_HOLD_MS = 15 * 60 * 1000;
 const MAX_PAGE_SIZE = 100;
 
 function withDisplayHoldUntil(booking) {
@@ -105,8 +105,26 @@ export function createApiClient({ fetchImpl = globalThis.fetch, session = defaul
       return request(`/api/bookings/${encodeURIComponent(reference)}`, { auth: 'required' });
     },
 
+    previewCancellation(reference) {
+      return request(`/api/bookings/${encodeURIComponent(reference)}/cancellation-preview`, { auth: 'required' });
+    },
+
+    cancelBooking(reference, expectedRefundAmountCents) {
+      return request(`/api/bookings/${encodeURIComponent(reference)}/cancel`, {
+        method: 'POST',
+        auth: 'required',
+        ...(expectedRefundAmountCents === undefined
+          ? {}
+          : { body: { expectedRefundAmountCents } }),
+      });
+    },
+
     listMyEvents() {
       return request('/api/my/events', { auth: 'required' });
+    },
+
+    listMyReservations() {
+      return request('/api/my/reservations', { auth: 'required' });
     },
 
     createEvent(input) {
@@ -134,6 +152,34 @@ export function createApiClient({ fetchImpl = globalThis.fetch, session = defaul
         auth: 'required',
       });
     },
+    joinWaitlist(tierId, quantity) {
+      return request(`/api/tiers/${encodeURIComponent(tierId)}/waitlist`, {
+        method: 'POST',
+        body: { quantity },
+        auth: 'required',
+      });
+    },
+    leaveWaitlist(entryId) {
+      return request(`/api/waitlist/${encodeURIComponent(entryId)}`, {
+        method: 'DELETE',
+        auth: 'required',
+      });
+    },
+    listWaitlist() {
+      return request('/api/waitlist', { auth: 'required' });
+    },
+    acceptWaitlistOffer(offerId) {
+      return request(`/api/offers/${encodeURIComponent(offerId)}/accept`, {
+        method: 'POST',
+        auth: 'required',
+      });
+    },
+    declineWaitlistOffer(offerId) {
+      return request(`/api/offers/${encodeURIComponent(offerId)}/decline`, {
+        method: 'POST',
+        auth: 'required',
+      });
+    },
   };
 }
 
@@ -148,8 +194,16 @@ export const login = (...args) => api.login(...args);
 export const getCurrentUser = (...args) => api.getCurrentUser(...args);
 export const listBookings = (...args) => api.listBookings(...args);
 export const getBooking = (...args) => api.getBooking(...args);
+export const previewCancellation = (...args) => api.previewCancellation(...args);
+export const cancelBooking = (...args) => api.cancelBooking(...args);
 export const listMyEvents = (...args) => api.listMyEvents(...args);
+export const listMyReservations = (...args) => api.listMyReservations(...args);
 export const createEvent = (...args) => api.createEvent(...args);
 export const createTier = (...args) => api.createTier(...args);
 export const publishEvent = (...args) => api.publishEvent(...args);
 export const unpublishEvent = (...args) => api.unpublishEvent(...args);
+export const joinWaitlist = (...args) => api.joinWaitlist(...args);
+export const leaveWaitlist = (...args) => api.leaveWaitlist(...args);
+export const listWaitlist = (...args) => api.listWaitlist(...args);
+export const acceptWaitlistOffer = (...args) => api.acceptWaitlistOffer(...args);
+export const declineWaitlistOffer = (...args) => api.declineWaitlistOffer(...args);

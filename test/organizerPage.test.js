@@ -104,12 +104,18 @@ function installDashboard() {
   createForm.append(submit);
   const createSection = new FakeNode('section');
   createSection.append(createForm);
+  const reservationsSection = new FakeNode('section');
+  const reservationsStatus = new FakeNode('p');
+  const reservationsList = new FakeNode('ul');
   const bySelector = new Map([
     ['#organizer-status', status],
     ['#organizer-events', eventList],
     ['#create-event-form', createForm],
     ['#create-event-message', createMessage],
     ['#create-event-section', createSection],
+    ['#organizer-reservations-section', reservationsSection],
+    ['#organizer-reservations-status', reservationsStatus],
+    ['#organizer-reservations', reservationsList],
   ]);
   const assigned = [];
   globalThis.document = {
@@ -117,7 +123,17 @@ function installDashboard() {
     createElement(tag) { return new FakeNode(tag); },
   };
   globalThis.location = { assign(path) { assigned.push(path); } };
-  return { status, eventList, createForm, createMessage, createSection, assigned };
+  return {
+    status,
+    eventList,
+    createForm,
+    createMessage,
+    createSection,
+    reservationsSection,
+    reservationsStatus,
+    reservationsList,
+    assigned,
+  };
 }
 
 function response(body, status = 200) {
@@ -141,6 +157,11 @@ globalThis.sessionStorage = storage;
 globalThis.fetch = async (path, options = {}) => {
   if (path === '/api/auth/me') {
     return response(state.me.body, state.me.status);
+  }
+  if (path === '/api/my/reservations') {
+    state.reservationsRequests += 1;
+    if (state.reservations.gate) await state.reservations.gate;
+    return response(state.reservations.body, state.reservations.status);
   }
   if (path === '/api/my/events') {
     state.listRequests += 1;
@@ -191,10 +212,15 @@ function initialState({
   events = [],
   meStatus = 200,
   listStatus = 200,
+  reservations = { bookings: [] },
+  reservationsStatus = 200,
+  reservationsGate = null,
 } = {}) {
   state = {
     me: { status: meStatus, body: { id: 'organizer-1', name: 'Owner', email: 'owner@example.test', role } },
     list: { status: listStatus, body: { events } },
+    reservations: { status: reservationsStatus, body: reservations, gate: reservationsGate },
+    reservationsRequests: 0,
     listRequests: 0,
     createRequests: 0,
     createBodies: [],
@@ -247,6 +273,7 @@ describe('Organizer Dashboard page', () => {
     assert.match(text(page.eventList), /Seats left: 13/);
     assert.equal(page.eventList.querySelector('.tier-create-form') !== null, true);
     assert.equal(page.eventList.querySelector('.event-action-form') !== null, true);
+    assert.match(text(page.reservationsStatus), /No reservations for your events yet/);
   });
 
   it('shows an empty state and prevents visitors, attendees and expired sessions from managing events', async () => {
@@ -264,12 +291,61 @@ describe('Organizer Dashboard page', () => {
     assert.equal(attendee.createSection.hidden, true);
     assert.equal(attendee.eventList.children.length, 0);
     assert.equal(state.listRequests, 0);
+    assert.equal(state.reservationsRequests, 0);
 
     initialState({ meStatus: 401 });
     const visitor = installDashboard();
     await (await loadDashboard()).dashboardReady;
     assert.deepEqual(visitor.assigned, ['/login']);
     assert.equal(storage.getItem('event-ticketing-token'), null);
+  });
+
+  it('loads owned reservation details and shows loading and safe error states', async () => {
+    storageValues.set('event-ticketing-token', 'organizer-token');
+    let releaseReservations;
+    const reservationsGate = new Promise((resolve) => {
+      releaseReservations = resolve;
+    });
+    initialState({
+      reservations: {
+        bookings: [{
+          reference: 'BK-OWNER',
+          event: { title: 'Organizer Gala' },
+          tierName: 'General',
+          quantity: 2,
+          amountCents: 250100,
+          status: 'paid',
+          createdAt: '2027-01-01T10:00:00.000Z',
+          paidAt: '2027-01-01T10:01:00.000Z',
+          userId: 'private-attendee-id',
+          chargeId: 'private-charge-id',
+        }],
+      },
+      reservationsGate,
+    });
+    const page = installDashboard();
+    const loaded = (await loadDashboard()).dashboardReady;
+    await Promise.resolve();
+    assert.match(text(page.reservationsStatus), /Loading reservations/);
+    releaseReservations();
+    await loaded;
+
+    assert.match(text(page.reservationsStatus), /1 reservation/);
+    assert.match(text(page.reservationsList), /BK-OWNER/);
+    assert.match(text(page.reservationsList), /Organizer Gala/);
+    assert.match(text(page.reservationsList), /General/);
+    assert.match(text(page.reservationsList), /2/);
+    assert.match(text(page.reservationsList), /₦2,501/);
+    assert.match(text(page.reservationsList), /Status: paid/);
+    assert.match(text(page.reservationsList), /Created:/);
+    assert.match(text(page.reservationsList), /Paid:/);
+    assert.doesNotMatch(text(page.reservationsList), /private-attendee-id|private-charge-id/);
+
+    initialState({ reservationsStatus: 500, reservations: { error: { code: 'INTERNAL_ERROR', message: 'private stack detail' } } });
+    const failed = installDashboard();
+    await (await loadDashboard()).dashboardReady;
+    assert.match(text(failed.reservationsStatus), /could not load reservations/i);
+    assert.doesNotMatch(text(failed.reservationsStatus), /private stack detail/);
   });
 
   it('creates an event using validated fields and refreshes it as a draft', async () => {

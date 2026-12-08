@@ -15,6 +15,7 @@ import {
   seatsLeft,
 } from '../src/domain/inventory.js';
 import { DomainError } from '../src/domain/errors.js';
+import { createClock } from '../src/lib/clock.js';
 
 const throwsCode = (fn, code) =>
   assert.throws(fn, (error) => error instanceof DomainError && error.code === code);
@@ -70,6 +71,24 @@ describe('inventory', () => {
       assert.equal(seatsLeft(tier), 1);
     });
 
+    it('uses an injected clock for the booking timestamp', () => {
+      const clock = createClock({ now: () => new Date('2026-12-06T05:00:00.000Z') });
+      const booking = bookTickets(store, tier.id, 'ada', 1, clock);
+      assert.equal(booking.createdAt, '2026-12-06T05:00:00.000Z');
+    });
+
+    it('does not change inventory or record a booking when the injected clock is invalid', () => {
+      const clock = createClock({ now: () => new Date(Number.NaN) });
+
+      assert.throws(
+        () => bookTickets(store, tier.id, 'ada', 1, clock),
+        { name: 'RangeError', message: 'Clock returned an invalid date' },
+      );
+      assert.equal(tier.sold, 0);
+      assert.equal(store.bookings.size, 0);
+      assert.equal(store.bookingsByReference.size, 0);
+    });
+
     it('rejects missing user ids', () => {
       throwsCode(() => bookTickets(store, tier.id, ' ', 1), 'VALIDATION');
     });
@@ -117,11 +136,20 @@ describe('inventory', () => {
   });
 
   describe('waitlist', () => {
-    it('only opens when the tier cannot satisfy the request', () => {
+    it('only opens after every seat has been sold, regardless of requested quantity', () => {
       throwsCode(() => joinWaitlist(store, tier.id, 'ada', 1), 'NOT_SOLD_OUT');
-      bookTickets(store, tier.id, 'bayo', 3);
+      bookTickets(store, tier.id, 'bayo', 2);
+      assert.equal(seatsLeft(tier), 1);
+      throwsCode(() => joinWaitlist(store, tier.id, 'ada', 2), 'NOT_SOLD_OUT');
+
+      bookTickets(store, tier.id, 'chidi', 1);
       assert.deepEqual(joinWaitlist(store, tier.id, 'ada', 1), { position: 1 });
       assert.deepEqual(joinWaitlist(store, tier.id, 'chidi', 1), { position: 2 });
+    });
+
+    it('accepts the maximum quantity on a sold-out tier', () => {
+      bookTickets(store, tier.id, 'bayo', 3);
+      assert.deepEqual(joinWaitlist(store, tier.id, 'ada', 10), { position: 1 });
     });
 
     it('offers seats first come, first served', () => {
@@ -132,6 +160,12 @@ describe('inventory', () => {
       cancelBooking(store, booking.reference);
       assert.equal(offerNextOnWaitlist(store, tier.id).userId, 'ada');
       assert.equal(offerNextOnWaitlist(store, tier.id).userId, 'chidi');
+    });
+
+    it('rejects duplicate active waitlist entries', () => {
+      bookTickets(store, tier.id, 'bayo', 3);
+      joinWaitlist(store, tier.id, 'ada', 1);
+      throwsCode(() => joinWaitlist(store, tier.id, 'ada', 1), 'ALREADY_ON_WAITLIST');
     });
   });
 });

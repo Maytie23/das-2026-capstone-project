@@ -213,13 +213,74 @@ describe('real API adapter', () => {
 
     const booking = await api.createBooking({ tierId: 'tier-1', quantity: 2 });
     assert.equal(booking.amountCents, 500_000);
-    assert.equal(booking.holdUntil, '2026-12-05T00:10:00.000Z');
+    assert.equal(booking.holdUntil, '2026-12-05T00:15:00.000Z');
     assert.equal(calls[0].url, '/api/bookings');
     assert.equal(calls[0].options.method, 'POST');
     assert.deepEqual(JSON.parse(calls[0].options.body), { tierId: 'tier-1', quantity: 2 });
     await api.pay(booking.reference, 'tok_success');
     assert.equal(calls[1].url, '/api/bookings/BK123/pay');
     assert.deepEqual(JSON.parse(calls[1].options.body), { paymentToken: 'tok_success' });
+  });
+
+  it('sends waitlist join, leave, list, accept and decline through authenticated API routes', async () => {
+    const calls = [];
+    const api = createApiClient({
+      session: makeSession('attendee-token'),
+      fetchImpl: async (url, options) => {
+        calls.push([options.method, url, options.body ? JSON.parse(options.body) : undefined]);
+        return jsonResponse({});
+      },
+    });
+    await api.joinWaitlist('tier/1', 2);
+    await api.leaveWaitlist('entry/1');
+    await api.listWaitlist();
+    await api.acceptWaitlistOffer('offer/1');
+    await api.declineWaitlistOffer('offer/1');
+    assert.deepEqual(calls, [
+      ['POST', '/api/tiers/tier%2F1/waitlist', { quantity: 2 }],
+      ['DELETE', '/api/waitlist/entry%2F1', undefined],
+      ['GET', '/api/waitlist', undefined],
+      ['POST', '/api/offers/offer%2F1/accept', undefined],
+      ['POST', '/api/offers/offer%2F1/decline', undefined],
+    ]);
+  });
+
+  it('uses the cancellation preview, cancellation and organizer reservations contracts', async () => {
+    const calls = [];
+    const api = createApiClient({
+      session: makeSession('signed-token'),
+      fetchImpl: async (url, options) => {
+        calls.push([options.method, url, options.headers.Authorization]);
+        return jsonResponse({ bookings: [] });
+      },
+    });
+
+    await api.previewCancellation('BK/1');
+    await api.cancelBooking('BK/1');
+    await api.listMyReservations();
+
+    assert.deepEqual(calls, [
+      ['GET', '/api/bookings/BK%2F1/cancellation-preview', 'Bearer signed-token'],
+      ['POST', '/api/bookings/BK%2F1/cancel', 'Bearer signed-token'],
+      ['GET', '/api/my/reservations', 'Bearer signed-token'],
+    ]);
+  });
+
+  it('sends the previewed refund amount only as an expected value for confirmation', async () => {
+    let request;
+    const api = createApiClient({
+      session: makeSession('signed-token'),
+      fetchImpl: async (url, options) => {
+        request = { url, options };
+        return jsonResponse({});
+      },
+    });
+
+    await api.cancelBooking('BK/1', 1250);
+    assert.equal(request.url, '/api/bookings/BK%2F1/cancel');
+    assert.equal(request.options.method, 'POST');
+    assert.equal(request.options.headers['content-type'], 'application/json');
+    assert.deepEqual(JSON.parse(request.options.body), { expectedRefundAmountCents: 1250 });
   });
 
   it('preserves pending payment after a decline and permits the existing success token retry', async () => {

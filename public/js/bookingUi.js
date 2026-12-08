@@ -49,6 +49,12 @@ export function bookingErrorMessage(error, context = 'booking') {
         : 'Booking tickets is available only to attendee accounts.';
     case 'PAYMENT_DECLINED':
       return 'Payment was declined. You can try the other test payment method.';
+    case 'NOT_SOLD_OUT':
+      return 'Seats are available now. Refresh and book normally.';
+    case 'ALREADY_ON_WAITLIST':
+      return 'You are already on the waitlist for this tier.';
+    case 'OFFER_EXPIRED':
+      return 'The timed offer has expired. Refresh to see the latest status.';
     case 'HOLD_EXPIRED':
       return 'The server could not complete payment for this booking. Check My Tickets before trying again.';
     case 'INVALID_TRANSITION':
@@ -83,14 +89,17 @@ function eventDate(startsAt) {
     : 'Date unavailable';
 }
 
-export function bookingCard(booking) {
+export function bookingCard(booking, createCancellationActions) {
   const event = booking.event ?? {};
   const venueParts = [event.city, event.venue].filter((part) => typeof part === 'string' && part !== '');
   const total = Number.isSafeInteger(booking.amountCents)
     ? formatMoney(booking.amountCents)
     : 'Total unavailable';
-
-  return el('li', { class: 'ticket-card' }, [
+  const status = el('p', { class: 'booking-status', text: `Status: ${bookingStatusLabel(booking.status)}` });
+  let refundLine = Number.isSafeInteger(booking.refundAmountCents)
+    ? el('p', { class: 'refund-amount', text: `Refund amount: ${formatMoney(booking.refundAmountCents)}` })
+    : null;
+  const card = el('li', { class: 'ticket-card' }, [
     el('h2', { text: event.title || 'Event details unavailable' }),
     el('p', { class: 'meta', text: `Booking reference: ${booking.reference}` }),
     el('p', { class: 'meta', text: eventDate(event.startsAt) }),
@@ -100,12 +109,29 @@ export function bookingCard(booking) {
     el('p', { text: `Ticket tier: ${booking.tierName || 'Tier details unavailable'}` }),
     el('p', { text: `Quantity: ${booking.quantity}` }),
     el('p', { class: 'price', text: `Total: ${total}` }),
-    el('p', { class: 'booking-status', text: `Status: ${bookingStatusLabel(booking.status)}` }),
+    status,
+    refundLine,
   ]);
+  if (createCancellationActions && ['paid', 'pending'].includes(booking.status)) {
+    card.append(createCancellationActions(booking, (result) => {
+      booking.status = result.status;
+      status.textContent = `Status: ${bookingStatusLabel(result.status)}`;
+      const refundAmountCents = Number.isSafeInteger(result.refundAmountCents)
+        ? result.refundAmountCents
+        : 0;
+      booking.refundAmountCents = refundAmountCents;
+      if (!refundLine) {
+        refundLine = el('p', { class: 'refund-amount', text: '' });
+        card.append(refundLine);
+      }
+      refundLine.textContent = `Refund amount: ${formatMoney(refundAmountCents)}`;
+    }));
+  }
+  return card;
 }
 
-export function renderBookingList(list, bookings) {
+export function renderBookingList(list, bookings, createCancellationActions) {
   clear(list);
-  list.append(...bookings.map(bookingCard));
+  list.append(...bookings.map((booking) => bookingCard(booking, createCancellationActions)));
   return bookings.length;
 }

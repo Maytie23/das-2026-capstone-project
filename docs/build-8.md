@@ -26,7 +26,7 @@
 
 ### S10: As an attendee, I want to have unpaid bookings expire, so that seats are not locked forever
 
-- **Given** a pending booking older than the hold time
+- **Given** a pending booking at or beyond 15 minutes after `createdAt`
   **When** the expiry job runs
   **Then** the booking becomes cancelled and its seats are released once.
 - **Given** an expired booking
@@ -36,6 +36,18 @@
   **When** the expiry job runs
   **Then** nothing changes.
 
+### S11/S12: Waitlist and timed offers
+
+- Entries are allowed only for sold-out tiers, contain 1–10 tickets, and use FIFO order.
+- A duplicate active entry is rejected with `ALREADY_ON_WAITLIST`.
+- Joining a waitlist is permitted only when every seat has actually been sold (`sold === capacity`). Active offers reserve seats but do not count as sold, so `sold < capacity` rejects the request with `NOT_SOLD_OUT`, even if offers reserve all remaining seats or the requested quantity exceeds the remaining seats.
+- A waiting attendee may leave only before an offer becomes active.
+- When seats are released, the first eligible FIFO entry receives a 10-minute offer.
+- Offered seats are reserved separately from sold seats and excluded from ordinary availability.
+- Expiry or decline releases the reservation exactly once and advances to the next eligible entry.
+- Expired offers return `OFFER_EXPIRED` to acceptance attempts.
+- Acceptance atomically creates a normal pending booking for the offered quantity without charging the gateway.
+
 ### S11: As an attendee, I want to join a waitlist for a sold-out tier, so that I can still get a seat if one frees up
 
 - **Given** a sold-out tier
@@ -43,7 +55,7 @@
   **Then** they are added at the end of the line.
 - **Given** a tier that still has seats
   **When** an attendee tries to join the waitlist
-  **Then** the request is rejected with `NOT_SOLD_OUT`.
+  **Then** the request is rejected with `NOT_SOLD_OUT` because at least one seat remains.
 - **Given** an attendee already on the waitlist
   **When** they join again
   **Then** the request is rejected with `ALREADY_ON_WAITLIST`.
@@ -59,6 +71,40 @@
 - **Given** an expired offer
   **When** A tries to accept it
   **Then** the request is rejected with `OFFER_EXPIRED`.
+
+## Stage 5 integration notes
+
+- Attendees can request a read-only cancellation preview at
+  `GET /api/bookings/{reference}/cancellation-preview`. The API uses the
+  server's clock and refund policy, verifies booking ownership, and does not
+  change booking state, inventory, or gateway state. A first cancellation
+  attempt calculates the amount using the server's current time and policy.
+  The My Tickets flow submits the previewed amount only as an expected value;
+  if the server-calculated amount has changed, it returns
+  `409 REFUND_AMOUNT_CHANGED` with the new amount and requires another explicit
+  confirmation. The client-supplied amount never determines the refund.
+- If an earlier cancellation attempt already prepared a refund amount but
+  gateway or local completion failed, retries reuse that persisted prepared
+  amount rather than recalculating it at the later retry time. Preparation is
+  distinct from gateway success; the stored amount alone does not prove that a
+  refund was processed.
+- Organizers can retrieve reservations for events they own at
+  `GET /api/my/reservations`. The server enforces the organizer role and
+  filters by event ownership; attendee identity and internal payment fields
+  are not returned.
+- The instructor's separate debugging exercise handout was not supplied. A
+  self-authored write-up based on the real Stage 4 cross-tier waitlist
+  advancement defect is available in
+  [debugging-exercise.md](./debugging-exercise.md). Its reproduction uses the
+  current regression test because the original defective implementation could
+  not be recovered from available Git history. It is not instructor-approved.
+- SQLite transaction and race tests exercise multiple connections and
+  same-process concurrency, but no dedicated separate-process SQLite race
+  harness is included. Cross-process race behavior has therefore not been
+  independently verified by that harness.
+- The payment and refund gateway remains an in-memory mock. Gateway idempotency
+  and refund lookup records are not durable across process restarts; this is
+  not a production payment integration.
 
 ## AI prompt
 
@@ -87,7 +133,7 @@ you write anything.
 4. src/services/seatService.js and waitlistService.js: when seats are freed,
    offer them to the first person on the waitlist, hold the seats for that
    person for the offer time, and pass them to the next person if the offer
-   expires. POST /api/waitlist to join (NOT_SOLD_OUT if seats remain,
+   expires. POST /api/tiers/{tierId}/waitlist to join (NOT_SOLD_OUT if seats remain,
    ALREADY_ON_WAITLIST for a repeat), and an accept route (OFFER_EXPIRED
    after the deadline).
 
