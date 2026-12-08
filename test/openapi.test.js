@@ -26,6 +26,7 @@ describe('OpenAPI document', () => {
       'POST /api/auth/login',
       'GET /api/auth/me',
       'GET /api/my/events',
+      'GET /api/my/reservations',
       'GET /api/bookings',
       'POST /api/events',
       'GET /api/events',
@@ -35,8 +36,14 @@ describe('OpenAPI document', () => {
       'POST /api/events/{id}/unpublish',
       'POST /api/bookings',
       'GET /api/bookings/{reference}',
+      'GET /api/bookings/{reference}/cancellation-preview',
       'POST /api/bookings/{reference}/pay',
       'POST /api/bookings/{reference}/cancel',
+      'POST /api/tiers/{tierId}/waitlist',
+      'GET /api/waitlist',
+      'DELETE /api/waitlist/{entryId}',
+      'POST /api/offers/{offerId}/accept',
+      'POST /api/offers/{offerId}/decline',
     ];
     assert.deepEqual(operations.map(({ method, path }) => `${method} ${path}`).sort(), expected.sort());
   });
@@ -47,5 +54,15 @@ describe('OpenAPI document', () => {
       const [, , group, name] = target.split('/');
       assert.ok(openApiDocument.components[group]?.[name], `${target} is not defined`);
     }
+  });
+
+  it('documents expected refund confirmation and the changed-amount response', () => {
+    const cancellation = openApiDocument.paths['/api/bookings/{reference}/cancel'].post;
+    const requestSchema = cancellation.requestBody.content['application/json'].schema;
+    assert.equal(cancellation.requestBody.required, false);
+    assert.equal(requestSchema.properties.expectedRefundAmountCents.minimum, 0);
+    assert.ok(cancellation.responses[409].description.includes('REFUND_AMOUNT_CHANGED'));
+    assert.ok(openApiDocument.components.schemas.Error.properties.error.properties.refundAmountCents);
+    assert.match(cancellation.description, /retry.*reuses that persisted amount/i);
   });
 });

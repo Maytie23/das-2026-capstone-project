@@ -30,12 +30,19 @@ const STATUS_BY_CODE = {
   UNAUTHENTICATED: 401,
   INVALID_CREDENTIALS: 401,
   PAYMENT_DECLINED: 402,
+  REFUND_FAILED: 502,
   FORBIDDEN: 403,
   NOT_FOUND: 404,
+  EVENT_STARTED: 409,
   EMAIL_TAKEN: 409,
   SOLD_OUT: 409,
   INVALID_STATE: 409,
   INVALID_TRANSITION: 409,
+  BOOKING_EXPIRED: 409,
+  REFUND_AMOUNT_CHANGED: 409,
+  NOT_SOLD_OUT: 409,
+  ALREADY_ON_WAITLIST: 409,
+  OFFER_EXPIRED: 409,
 };
 
 function sendJson(response, status, body, headers = {}) {
@@ -43,8 +50,12 @@ function sendJson(response, status, body, headers = {}) {
   response.end(JSON.stringify(body));
 }
 
-function sendError(response, status, code, message, headers) {
-  sendJson(response, status, { error: { code, message } }, headers);
+function sendError(response, status, code, message, headers, details) {
+  const error = { code, message };
+  if (code === 'REFUND_AMOUNT_CHANGED' && Number.isSafeInteger(details?.refundAmountCents)) {
+    error.refundAmountCents = details.refundAmountCents;
+  }
+  sendJson(response, status, { error }, headers);
 }
 
 async function readJsonBody(request) {
@@ -161,7 +172,7 @@ export function createAppServer({ router = new Router(), publicDirectory = DEFAU
         return;
       }
       if (error instanceof DomainError) {
-        sendError(response, STATUS_BY_CODE[error.code] ?? 400, error.code, error.message);
+        sendError(response, STATUS_BY_CODE[error.code] ?? 400, error.code, error.message, undefined, error.details);
         return;
       }
       sendError(response, 500, 'INTERNAL_ERROR', 'An unexpected error occurred');

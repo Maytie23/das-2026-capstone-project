@@ -1,6 +1,6 @@
 import * as api from '../api.js';
 import { session } from '../session.js';
-import { clear, el } from '../ui.js';
+import { clear, el, formatDate, formatMoney } from '../ui.js';
 import {
   eventActionErrorMessage,
   renderOrganizerEvent,
@@ -14,6 +14,9 @@ const eventList = document.querySelector('#organizer-events');
 const createForm = document.querySelector('#create-event-form');
 const createMessage = document.querySelector('#create-event-message');
 const createSection = document.querySelector('#create-event-section');
+const reservationsSection = document.querySelector('#organizer-reservations-section');
+const reservationsStatus = document.querySelector('#organizer-reservations-status');
+const reservationsList = document.querySelector('#organizer-reservations');
 const createButton = createForm.querySelector('button[type="submit"]');
 let eventCount = 0;
 
@@ -78,6 +81,50 @@ async function loadEvents(notice = '') {
     status.textContent = error?.code === 'NETWORK_ERROR'
       ? 'Could not connect to the server. Check your connection and try again.'
       : 'We could not load your events. Please try again.';
+  }
+}
+
+function validDate(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value))
+    ? formatDate(value)
+    : 'Unavailable';
+}
+
+function renderReservation(booking) {
+  return el('li', { class: 'ticket-card' }, [
+    el('h3', { text: booking.event?.title || 'Event details unavailable' }),
+    el('p', { class: 'meta', text: `Booking reference: ${booking.reference}` }),
+    el('p', { text: `Ticket tier: ${booking.tierName || 'Unavailable'}` }),
+    el('p', { text: `Quantity: ${booking.quantity}` }),
+    el('p', { class: 'price', text: `Amount: ${Number.isSafeInteger(booking.amountCents) ? formatMoney(booking.amountCents) : 'Unavailable'}` }),
+    el('p', { class: 'booking-status', text: `Status: ${booking.status || 'Unavailable'}` }),
+    el('p', { class: 'meta', text: `Created: ${validDate(booking.createdAt)}` }),
+    booking.paidAt
+      ? el('p', { class: 'meta', text: `Paid: ${validDate(booking.paidAt)}` })
+      : null,
+  ]);
+}
+
+async function loadReservations() {
+  reservationsStatus.textContent = 'Loading reservations…';
+  clear(reservationsList);
+  try {
+    const result = await api.listMyReservations();
+    if (!Array.isArray(result.bookings)) {
+      reservationsStatus.textContent = 'The server returned an invalid reservations list.';
+      return;
+    }
+    if (result.bookings.length === 0) {
+      reservationsStatus.textContent = 'No reservations for your events yet.';
+      return;
+    }
+    reservationsList.append(...result.bookings.map(renderReservation));
+    reservationsStatus.textContent = `${result.bookings.length} reservation(s)`;
+  } catch (error) {
+    if (showRedirectForAuth(error)) return;
+    reservationsStatus.textContent = error?.code === 'NETWORK_ERROR'
+      ? 'Could not connect to the server. Check your connection and try again.'
+      : 'We could not load reservations. Please try again.';
   }
 }
 
@@ -232,14 +279,18 @@ async function initializeDashboard() {
     }
     if (user.role !== 'organizer') {
       clear(eventList);
+      clear(reservationsList);
       createSection.hidden = true;
+      reservationsSection.hidden = true;
       status.textContent = 'The Organizer Dashboard is available only to organizer accounts.';
       return;
     }
-    await loadEvents();
+    await Promise.all([loadEvents(), loadReservations()]);
   } catch {
     clear(eventList);
+    clear(reservationsList);
     createSection.hidden = true;
+    reservationsSection.hidden = true;
     status.textContent = 'Could not verify your session. Refresh the page or log in again.';
   }
 }

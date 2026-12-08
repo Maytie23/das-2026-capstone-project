@@ -8,13 +8,19 @@ import {
 } from '../bookingUi.js';
 import { session } from '../session.js';
 import { el, clear, formatMoney, formatDate, formatCountdown, remainingSeconds } from '../ui.js';
+import { createOfferCountdown } from '../offerCountdown.js';
 
 const page = document.querySelector('#page');
 const eventId = new URLSearchParams(location.search).get('id');
 let countdownTimer = null;
+let expiredOfferRefreshInProgress = false;
+const refreshedExpiredOfferIds = new Set();
 
 function clearCountdownTimer() {
-  if (countdownTimer !== null) clearInterval(countdownTimer);
+  if (countdownTimer !== null) {
+    if (typeof countdownTimer.stop === 'function') countdownTimer.stop();
+    else clearInterval(countdownTimer);
+  }
   countdownTimer = null;
 }
 
@@ -32,6 +38,18 @@ function showError(message) {
 
 function currentEventPath(id) {
   return `/event?id=${encodeURIComponent(id)}`;
+}
+
+function refreshExpiredOffer(offerId) {
+  if (refreshedExpiredOfferIds.has(offerId)) return;
+  refreshedExpiredOfferIds.add(offerId);
+  if (expiredOfferRefreshInProgress) return;
+
+  expiredOfferRefreshInProgress = true;
+  void showEvent('The timed offer expired. The latest waitlist state is being shown.')
+    .finally(() => {
+      expiredOfferRefreshInProgress = false;
+    });
 }
 
 async function showEvent(notice) {
@@ -52,6 +70,14 @@ async function showEvent(notice) {
   } catch {
     sessionVerificationFailed = true;
   }
+  let waitlist = { entries: [], offers: [] };
+  if (user?.role === 'attendee') {
+    try {
+      waitlist = await api.listWaitlist();
+    } catch {
+      waitlist = { entries: [], offers: [] };
+    }
+  }
   document.title = `${event.title} | Event Ticketing`;
   clear(page);
   page.append(
@@ -60,12 +86,12 @@ async function showEvent(notice) {
     el('p', { class: 'meta', text: formatDate(event.startsAt) }),
     el('p', { role: 'alert', class: 'error', id: 'notice', text: notice ?? '' }),
     el('h2', { text: 'Tickets' }),
-    el('ul', { class: 'tier-list' }, event.tiers.map((tier) => tierRow(event, tier, user, sessionVerificationFailed))),
+    el('ul', { class: 'tier-list' }, event.tiers.map((tier) => tierRow(event, tier, user, sessionVerificationFailed, waitlist))),
     el('section', { id: 'checkout', 'aria-live': 'polite' }),
   );
 }
 
-function tierRow(event, tier, user, sessionVerificationFailed) {
+function tierRow(event, tier, user, sessionVerificationFailed, waitlist) {
   const soldOut = tier.seatsLeft === 0;
   const max = Math.min(10, tier.seatsLeft);
   const accessMessage = bookingAccessMessage(user, sessionVerificationFailed);
@@ -80,6 +106,144 @@ function tierRow(event, tier, user, sessionVerificationFailed) {
     return el('li', { class: 'tier' }, [
       tierInfo,
       el('p', { class: 'status', role: 'status', text: accessMessage }),
+    ]);
+  }
+
+  if (soldOut) {
+    const activeOffer = waitlist.offers.find((offer) =>
+      offer.tierId === tier.id && offer.status === 'active');
+    if (activeOffer) {
+      const countdown = el('p', { class: 'countdown', role: 'status', text: '' });
+      const message = el('p', { role: 'alert', class: 'error', text: '' });
+      const acceptButton = el('button', { type: 'button', class: 'primary', text: 'Accept Offer' });
+      const declineButton = el('button', { type: 'button', class: 'secondary', text: 'Decline Offer' });
+      const expiresAt = Date.parse(activeOffer.expiresAt);
+      const expireOffer = () => {
+        countdown.textContent = 'Offer has expired';
+        acceptButton.disabled = true;
+        declineButton.disabled = true;
+        acceptButton.hidden = true;
+        declineButton.hidden = true;
+        refreshExpiredOffer(activeOffer.id);
+      };
+      const tick = () => {
+        const seconds = remainingSeconds(expiresAt);
+        if (seconds === 0) {
+          expireOffer();
+          return 'expired';
+        }
+        countdown.textContent = `Offer expires in ${formatCountdown(seconds)}`;
+        return 'active';
+      };
+      const countdownState = tick();
+      if (Number.isFinite(expiresAt) && countdownState === 'active') {
+        countdownTimer = createOfferCountdown({
+          expiresAt: activeOffer.expiresAt,
+          onTick: (seconds) => {
+            countdown.textContent = `Offer expires in ${formatCountdown(seconds)}`;
+          },
+          onExpire: expireOffer,
+        });
+      }
+      acceptButton.addEventListener('click', async () => {
+        if (!Number.isFinite(expiresAt) || remainingSeconds(expiresAt) === 0) {
+          expireOffer();
+          return;
+        }
+        acceptButton.disabled = true;
+        declineButton.disabled = true;
+        message.textContent = '';
+        try {
+          const booking = await api.acceptWaitlistOffer(activeOffer.id);
+          showCheckout(event, tier, booking);
+        } catch (error) {
+          if (error?.code === 'OFFER_EXPIRED') await showEvent('The offer expired. The seat may have been offered to the next attendee.');
+          else message.textContent = error?.message || 'Could not accept the offer.';
+        } finally {
+          acceptButton.disabled = false;
+          declineButton.disabled = false;
+        }
+      });
+      declineButton.addEventListener('click', async () => {
+        if (!Number.isFinite(expiresAt) || remainingSeconds(expiresAt) === 0) {
+          expireOffer();
+          return;
+        }
+        acceptButton.disabled = true;
+        declineButton.disabled = true;
+        try {
+          await api.declineWaitlistOffer(activeOffer.id);
+          await showEvent('Offer declined. The seat may have been offered to the next attendee.');
+        } catch (error) {
+          if (error?.code === 'OFFER_EXPIRED') await showEvent('The offer expired.');
+          else message.textContent = error?.message || 'Could not decline the offer.';
+        }
+      });
+      return el('li', { class: 'tier' }, [
+        tierInfo,
+        el('p', { class: 'status', role: 'status', text: `Offer for ${activeOffer.quantity} ticket(s)` }),
+        countdown,
+        acceptButton,
+        declineButton,
+        message,
+      ]);
+    }
+
+    const waitingEntry = waitlist.entries.find((entry) =>
+      entry.tierId === tier.id && entry.status === 'waiting');
+    if (waitingEntry) {
+      const leaveButton = el('button', { type: 'button', class: 'secondary', text: 'Leave Waitlist' });
+      leaveButton.addEventListener('click', async () => {
+        leaveButton.disabled = true;
+        try {
+          await api.leaveWaitlist(waitingEntry.id);
+          await showEvent('You left the waitlist.');
+        } catch (error) {
+          await showEvent(error?.message || 'Could not leave the waitlist.');
+        }
+      });
+      return el('li', { class: 'tier' }, [
+        tierInfo,
+        el('p', { class: 'status', role: 'status', text: `On waitlist: ${waitingEntry.quantity} ticket(s), position ${waitingEntry.position}` }),
+        leaveButton,
+      ]);
+    }
+
+    const quantityInput = el('input', {
+      id: `waitlist-${tier.id}`,
+      name: 'quantity',
+      type: 'number',
+      min: 1,
+      max: 10,
+      value: 1,
+    });
+    const joinButton = el('button', { type: 'submit', class: 'primary', text: 'Join Waitlist' });
+    const message = el('p', { role: 'alert', class: 'error', text: '' });
+    const form = el('form', { class: 'tier-form' }, [
+      el('label', { for: `waitlist-${tier.id}`, text: 'Quantity' }),
+      quantityInput,
+      joinButton,
+    ]);
+    form.addEventListener('submit', async (submitEvent) => {
+      submitEvent.preventDefault();
+      joinButton.disabled = true;
+      message.textContent = '';
+      try {
+        await api.joinWaitlist(tier.id, Number(quantityInput.value));
+        await showEvent('Joined the waitlist.');
+      } catch (error) {
+        message.textContent = error?.code === 'ALREADY_ON_WAITLIST'
+          ? 'You are already on this waitlist.'
+          : error?.code === 'NOT_SOLD_OUT'
+            ? 'Seats are available now. Refresh and book instead.'
+            : error?.message || 'Could not join the waitlist.';
+        joinButton.disabled = false;
+      }
+    });
+    return el('li', { class: 'tier' }, [
+      tierInfo,
+      form,
+      message,
     ]);
   }
 
@@ -242,8 +406,6 @@ function showConfirmation(event, tier, booking) {
   );
 }
 
-if (!eventId) {
-  showError('No event was chosen.');
-} else {
-  showEvent();
-}
+export const pageReady = !eventId
+  ? showError('No event was chosen.')
+  : showEvent();
