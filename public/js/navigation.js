@@ -6,6 +6,7 @@ export function navigationItemsForUser(user) {
 
   if (user?.role === 'attendee') items.push({ label: 'My Tickets', href: '/tickets' });
   if (user?.role === 'organizer') items.push({ label: 'Organizer Dashboard', href: '/organizer' });
+  if (user?.role === 'staff') items.push({ label: 'Staff Check-in', href: '/checkin' });
 
   if (user && ['attendee', 'organizer', 'staff'].includes(user.role)) {
     items.push({ label: 'Log out', action: 'logout' });

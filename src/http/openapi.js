@@ -1,8 +1,3 @@
-// The API description in OpenAPI 3.1 format, served at GET /openapi.json.
-// public/docs.html turns it into the readable docs at /docs.html.
-// When you add or change a route in routes.js, change it here too:
-// test/openapi.test.js fails if a documented route does not exist.
-
 const json = (schema) => ({ content: { 'application/json': { schema } } });
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
 
@@ -40,7 +35,7 @@ export const openApiDocument = {
       '',
       'Since Build 5, data is stored in **SQLite** (`data/ticketing.db`) and survives a restart. When many people book the last seats at the same moment, exactly enough of them succeed and the rest get `SOLD_OUT`.',
       '',
-      '**Who you are.** Sign up or log in to get a token, then send `Authorization: Bearer <token>`. There are three roles: `attendee` (books and pays), `organizer` (creates and publishes events) and `staff`. The server checks the role on every call.',
+      '**Who you are.** Public signup creates attendees or organizers; staff accounts are provisioned by an operator. Send the signed token as `Authorization: Bearer <token>`. Staff access is limited to events they have been assigned to.',
       '',
       '**Money** is always a whole number of the smallest unit (kobo or cents): `500000` is 5,000.00.',
       '',
@@ -52,6 +47,7 @@ export const openApiDocument = {
     { name: 'Accounts', description: 'Sign up, log in and say who you are.' },
     { name: 'Events', description: 'Organizers create and publish events. Anyone can search published ones.' },
     { name: 'Bookings', description: 'Attendees book, pay and cancel. Only the person who made a booking can see or change it.' },
+    { name: 'Check-in', description: 'Assigned staff validate a signed ticket and record admission.' },
     { name: 'System' },
   ],
   paths: {
@@ -90,6 +86,16 @@ export const openApiDocument = {
         responses: {
           200: { description: 'The user and a signed token.', ...json(ref('AuthResult')) },
           401: errorResponse('Wrong email or password.', ['INVALID_CREDENTIALS']),
+          429: {
+            description: 'The login attempt limit was reached. Wait for the number of seconds in the Retry-After header.',
+            headers: {
+              'Retry-After': {
+                description: 'Seconds until another login attempt is allowed.',
+                schema: { type: 'integer', minimum: 1 },
+              },
+            },
+            ...json(ref('Error')),
+          },
         },
       },
     },
@@ -251,6 +257,44 @@ export const openApiDocument = {
         },
       },
     },
+    '/api/events/{id}/staff/{staffId}': {
+      post: {
+        tags: ['Events'],
+        summary: 'Assign staff to an event',
+        description: 'Only the event organizer can assign an existing staff account to their event. Staff role alone does not grant event access.',
+        operationId: 'assignStaffToEvent',
+        security: asUser,
+        parameters: [
+          eventIdParam,
+          { name: 'staffId', in: 'path', required: true, description: 'Id of an existing provisioned staff account', schema: { type: 'string' } },
+        ],
+        responses: {
+          201: { description: 'Staff assignment created.', ...json(ref('StaffAssignment')) },
+          400: errors.validation,
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+          404: errors.notFound,
+          409: errorResponse('The staff account is already assigned to this event.', ['ALREADY_ASSIGNED']),
+        },
+      },
+      delete: {
+        tags: ['Events'],
+        summary: 'Remove a staff assignment',
+        description: 'Only the event organizer can remove an assignment from their event.',
+        operationId: 'removeStaffFromEvent',
+        security: asUser,
+        parameters: [
+          eventIdParam,
+          { name: 'staffId', in: 'path', required: true, description: 'Id of the assigned staff account', schema: { type: 'string' } },
+        ],
+        responses: {
+          200: { description: 'Staff assignment removed.', ...json(ref('StaffAssignment')) },
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+          404: errors.notFound,
+        },
+      },
+    },
     '/api/bookings': {
       get: {
         tags: ['Bookings'],
@@ -292,6 +336,36 @@ export const openApiDocument = {
           401: errors.unauthenticated,
           403: errors.forbidden,
           404: errors.notFound,
+        },
+      },
+    },
+    '/api/bookings/{reference}/ticket-token': {
+      get: {
+        tags: ['Bookings'],
+        summary: 'Get a signed ticket token',
+        description: 'Returns a signed token only to the attendee who owns a paid booking. The token contains only the booking reference and issued-at timestamp. It is not proof of admission; a check-in service must verify it and the current booking state.',
+        operationId: 'getTicketToken',
+        security: asUser,
+        parameters: [referenceParam],
+        responses: {
+          200: {
+            description: 'The signed ticket token for QR encoding.',
+            headers: {
+              'Cache-Control': {
+                description: 'Prevents caching of signed ticket material.',
+                schema: { type: 'string', const: 'no-store' },
+              },
+            },
+            ...json({
+              type: 'object',
+              required: ['token'],
+              properties: { token: { type: 'string' } },
+            }),
+          },
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+          404: errors.notFound,
+          409: errorResponse('The booking is not paid and cannot receive a ticket token.', ['INVALID_STATE']),
         },
       },
     },
@@ -470,6 +544,38 @@ export const openApiDocument = {
         },
       },
     },
+    '/api/checkin': {
+      post: {
+        tags: ['Check-in'],
+        summary: 'Check in a signed ticket',
+        description: [
+          'Requires the current account to have the staff role and an explicit assignment to the requested event.',
+          'The signed token authenticates the booking reference; the separate eventId only selects the event being checked in and must match the booking.',
+          'Only paid, not-yet-checked-in bookings are eligible. Invalid or wrong-event codes return INVALID. A duplicate scan returns ALREADY_CHECKED_IN and the original checkedInAt timestamp.',
+          'Check-in attempts are limited to 30 per client IP in a rolling minute; 429 responses include Retry-After.',
+        ].join('\n'),
+        operationId: 'checkIn',
+        security: asUser,
+        requestBody: { required: true, ...json(ref('CheckInRequest')) },
+        responses: {
+          200: { description: 'The booking was checked in.', ...json(ref('CheckInResult')) },
+          400: errorResponse('The request is invalid or the signed ticket is malformed, forged, or for another event.', ['VALIDATION', 'INVALID']),
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+          409: errorResponse('The booking is not eligible or has already been checked in; duplicate responses include the original checkedInAt timestamp.', ['INVALID_STATE', 'ALREADY_CHECKED_IN']),
+          429: {
+            description: 'The check-in attempt limit was reached. Wait for the number of seconds in the Retry-After header.',
+            headers: {
+              'Retry-After': {
+                description: 'Seconds until another check-in attempt is allowed.',
+                schema: { type: 'integer', minimum: 1 },
+              },
+            },
+            ...json(ref('Error')),
+          },
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
@@ -495,6 +601,11 @@ export const openApiDocument = {
                 minimum: 0,
                 description: 'Present only for REFUND_AMOUNT_CHANGED; the current server-calculated or persisted prepared amount.',
               },
+              checkedInAt: {
+                type: 'string',
+                format: 'date-time',
+                description: 'Present only for ALREADY_CHECKED_IN; the timestamp of the original successful check-in.',
+              },
             },
           },
         },
@@ -506,7 +617,15 @@ export const openApiDocument = {
           name: { type: 'string', example: 'Ada Obi' },
           email: { type: 'string', example: 'ada@example.com' },
           password: { type: 'string', minLength: 8, example: 'correct horse battery' },
-          role: { type: 'string', enum: ['attendee', 'organizer', 'staff'], default: 'attendee' },
+          role: { type: 'string', enum: ['attendee', 'organizer'], default: 'attendee' },
+        },
+      },
+      StaffAssignment: {
+        type: 'object',
+        required: ['eventId', 'staffUserId'],
+        properties: {
+          eventId: { type: 'string' },
+          staffUserId: { type: 'string' },
         },
       },
       Credentials: {
@@ -620,6 +739,25 @@ export const openApiDocument = {
           cancelledAt: { type: 'string', format: 'date-time' },
           refundAmountCents: { type: 'integer', minimum: 0 },
           refundedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      CheckInRequest: {
+        type: 'object',
+        required: ['eventId', 'token'],
+        additionalProperties: false,
+        properties: {
+          eventId: { type: 'string', description: 'Event the staff member is checking in at.' },
+          token: { type: 'string', description: 'The complete signed ticket token encoded in the QR code.' },
+        },
+      },
+      CheckInResult: {
+        type: 'object',
+        required: ['reference', 'eventId', 'status', 'checkedInAt'],
+        properties: {
+          reference: { type: 'string' },
+          eventId: { type: 'string' },
+          status: { const: 'checked_in' },
+          checkedInAt: { type: 'string', format: 'date-time' },
         },
       },
       CancellationPreview: {

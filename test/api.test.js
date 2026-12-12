@@ -17,6 +17,7 @@ const ADA = 'ada';
 const BAYO = 'bayo';
 
 const SECRET = 'test-secret-test-secret';
+const TICKET_SECRET = 'api-test-ticket-signing-secret-0001';
 let tokenNow = Date.now;
 // Every name in these tests becomes a user with a signed token. Names starting
 // with "org" are organizers, the rest are attendees.
@@ -28,18 +29,45 @@ const tokenFor = (user) => signToken(
 
 const REPOSITORIES = { memory: createMemoryRepository, sqlite: createSqliteRepository };
 
+async function createSeededRepository(makeRepository) {
+  const repository = makeRepository();
+  for (const [id, role] of [
+    [ORGANIZER, 'organizer'],
+    [SECOND_ORGANIZER, 'organizer'],
+    [ADA, 'attendee'],
+    [BAYO, 'attendee'],
+  ]) {
+    await repository.insertUser({
+      id,
+      name: id,
+      email: `${id}@example.com`,
+      role,
+      passwordHash: 'test-password-hash',
+    });
+  }
+  return repository;
+}
+
 for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
   describe(`REST API (${name} repository)`, () => {
     let server;
     let baseUrl;
     let gateway;
+    let repository;
 
     // A fresh server for every test, so no test depends on another.
     beforeEach(async () => {
       tokenNow = Date.now;
       if (server) await new Promise((resolve) => server.close(resolve));
+      repository?.close?.();
       gateway = createMockPaymentGateway();
-      server = createTicketingServer({ repository: makeRepository(), paymentGateway: gateway, authSecret: SECRET });
+      repository = await createSeededRepository(makeRepository);
+      server = createTicketingServer({
+        repository,
+        paymentGateway: gateway,
+        authSecret: SECRET,
+        ticketSigningSecret: TICKET_SECRET,
+      });
       await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', resolve);
@@ -49,9 +77,10 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
 
     after(async () => {
       if (server) await new Promise((resolve) => server.close(resolve));
+      repository?.close?.();
     });
 
-    async function call(method, path, { user, body } = {}) {
+    async function call(method, path, { user, body, includeHeaders = false } = {}) {
       const headers = {};
       if (user) headers.authorization = `Bearer ${tokenFor(user)}`;
       if (body !== undefined) headers['content-type'] = 'application/json';
@@ -60,7 +89,9 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      return { status: response.status, body: await response.json() };
+      const result = { status: response.status, body: await response.json() };
+      if (includeHeaders) result.headers = response.headers;
+      return result;
     }
 
     const assertError = (result, status, code) => {
@@ -418,11 +449,14 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
       it('rejects payment at the exact unpaid hold boundary with BOOKING_EXPIRED', async () => {
         let clock = new Date('2026-12-07T12:00:00.000Z');
         await new Promise((resolve) => server.close(resolve));
+        repository.close?.();
         gateway = createMockPaymentGateway();
+        repository = await createSeededRepository(makeRepository);
         server = createTicketingServer({
-          repository: makeRepository(),
+          repository,
           paymentGateway: gateway,
           authSecret: SECRET,
+          ticketSigningSecret: TICKET_SECRET,
           now: () => new Date(clock),
         });
         await new Promise((resolve, reject) => {
@@ -440,7 +474,14 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
       it('two pay requests at the same moment still charge only once', async () => {
         const slowGateway = createMockPaymentGateway({ delayMs: 20 });
         await new Promise((resolve) => server.close(resolve));
-        server = createTicketingServer({ repository: makeRepository(), paymentGateway: slowGateway, authSecret: SECRET });
+        repository.close?.();
+        repository = await createSeededRepository(makeRepository);
+        server = createTicketingServer({
+          repository,
+          paymentGateway: slowGateway,
+          authSecret: SECRET,
+          ticketSigningSecret: TICKET_SECRET,
+        });
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
         baseUrl = `http://127.0.0.1:${server.address().port}`;
 
@@ -460,6 +501,54 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         const booking = await pendingBooking();
         assertError(await call('POST', `/api/bookings/${booking.reference}/pay`, { user: ADA, body: {} }), 400, 'VALIDATION');
         assertError(await pay(ADA, 'NOPE2345'), 404, 'NOT_FOUND');
+      });
+    });
+
+    describe('Stage 3 signed ticket tokens', () => {
+      it('returns a minimal signed token only to the owner of a paid booking', async () => {
+        const startsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const { tier } = await publishedEventWithTier({}, { startsAt });
+        const booking = (await book(ADA, tier.id, 1)).body;
+
+        assertError(
+          await call('GET', `/api/bookings/${booking.reference}/ticket-token`, { user: ADA }),
+          409,
+          'INVALID_STATE',
+        );
+        await pay(ADA, booking.reference);
+
+        const result = await call('GET', `/api/bookings/${booking.reference}/ticket-token`, {
+          user: ADA,
+          includeHeaders: true,
+        });
+        assert.equal(result.status, 200);
+        assert.equal(result.headers.get('cache-control'), 'no-store');
+        assert.deepEqual(Object.keys(result.body), ['token']);
+        const [payload, signature] = result.body.token.split('.');
+        assert.ok(signature);
+        const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        assert.deepEqual(Object.keys(claims), ['reference', 'issuedAt']);
+        assert.equal(claims.reference, booking.reference);
+        assert.ok(Number.isSafeInteger(claims.issuedAt));
+        assertError(
+          await call('GET', `/api/bookings/${booking.reference}/ticket-token`, { user: BAYO }),
+          403,
+          'FORBIDDEN',
+        );
+        assertError(await call('GET', `/api/bookings/${booking.reference}/ticket-token`), 401, 'UNAUTHENTICATED');
+      });
+
+      it('does not issue ticket tokens after a paid booking is cancelled', async () => {
+        const startsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const { tier } = await publishedEventWithTier({}, { startsAt });
+        const booking = (await book(ADA, tier.id, 1)).body;
+        await pay(ADA, booking.reference);
+        assert.equal((await call('POST', `/api/bookings/${booking.reference}/cancel`, { user: ADA })).status, 200);
+        assertError(
+          await call('GET', `/api/bookings/${booking.reference}/ticket-token`, { user: ADA }),
+          409,
+          'INVALID_STATE',
+        );
       });
     });
 
@@ -532,11 +621,14 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
       async function restartWithClock(clock) {
         tokenNow = () => clock.value;
         await new Promise((resolve) => server.close(resolve));
+        repository.close?.();
         gateway = createMockPaymentGateway();
+        repository = await createSeededRepository(makeRepository);
         server = createTicketingServer({
-          repository: makeRepository(),
+          repository,
           paymentGateway: gateway,
           authSecret: SECRET,
+          ticketSigningSecret: TICKET_SECRET,
           now: () => new Date(clock.value),
         });
         await new Promise((resolve, reject) => {
@@ -867,11 +959,14 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
       it('rejects acceptance after the server clock reaches the offer expiry', async () => {
         let clock = new Date('2026-12-07T12:00:00.000Z');
         await new Promise((resolve) => server.close(resolve));
+        repository.close?.();
         gateway = createMockPaymentGateway();
+        repository = await createSeededRepository(makeRepository);
         server = createTicketingServer({
-          repository: makeRepository(),
+          repository,
           paymentGateway: gateway,
           authSecret: SECRET,
+          ticketSigningSecret: TICKET_SECRET,
           now: () => new Date(clock),
         });
         await new Promise((resolve, reject) => {

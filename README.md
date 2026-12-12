@@ -16,7 +16,7 @@ You will build a full-stack ticketing platform over nine weekly Build sessions, 
 |---|---|
 | **Organizer** | Create, edit and publish events and ticket tiers. See bookings for their own events only. |
 | **Attendee** | Browse and search events, book tickets, pay (mock payment), cancel and get a refund, join waitlists, see their own tickets. |
-| **Staff** | Scan tickets at the door for events they are assigned to. Nothing else. |
+| **Staff** | Scan tickets at the door for events they are assigned to. Nothing else. Staff accounts are provisioned by an operator, not public signup. |
 
 The finished project has a website (HTML, CSS, JavaScript), a JavaScript API, and a database. Payments are simulated: no real money moves.
 
@@ -92,9 +92,9 @@ There is nothing to `npm install`. The project uses no outside packages.
 
 ### 3. Run the demo
 
-```bash
+``bash
 npm run demo
-```
+``
 
 You should see Ada book 2 of 3 seats, Bayo refused for asking for 2 when only 1 is left (`SOLD_OUT`), the event sell out, two people join the waitlist, a booking found by its reference, and Ada's cancellation freeing seats so the waitlist shows who is next. The reference code and ids change on every run. That is expected.
 
@@ -169,11 +169,112 @@ For a walkthrough in the terminal, follow [docs/api-examples.md](docs/api-exampl
 ## Build 5: SQLite and the last ticket
 
 ```bash
-npm run seed       # once: adds a few published events to data/ticketing.db
+ALLOW_DEMO_SEED=true npm run seed  # local demo data only; blocked when NODE_ENV=production
 npm start          # the API now keeps its data after a restart
 npm run oversell   # 50 people try to book the last seat at the same moment
+```
+
+In PowerShell, opt in only for local demo data and then clear the flag:
+
+```powershell
+$env:ALLOW_DEMO_SEED = 'true'
+npm run seed
+Remove-Item Env:ALLOW_DEMO_SEED
 ```
 
 `npm run oversell` runs the race twice. The Build 4 way (read the tier, check in JavaScript, then save) lets all 50 bookings through. The Build 5 way takes the seats with one atomic statement, `UPDATE ticket_tiers SET sold = sold + ? WHERE id = ? AND sold + ? <= capacity`, and only the request that changed a row gets the seat: 1 succeeds, 49 get `SOLD_OUT`. `test/oversell.test.js` proves it, and fails if the fix is removed.
 
 The server's database lives in `data/ticketing.db` (set `DATABASE_PATH` to use another file). Delete the `data/` folder to start again. The schema, with its PRIMARY KEY, FOREIGN KEY, UNIQUE and CHECK constraints, is in `src/db/schema.sql`.
+
+## Build 9 Stage 1: provision and assign staff
+
+Public signup accepts attendees and organizers only. An operator provisions each
+staff account against the configured `DATABASE_PATH` with
+`npm run staff:provision`; set `STAFF_NAME`, `STAFF_EMAIL`, and `STAFF_PASSWORD`
+in the process environment. The password is never accepted as a command-line
+argument or printed. Do not put credentials in scripts or tracked files.
+
+On PowerShell, enter the password with hidden input and clear the environment
+variables after provisioning:
+
+```powershell
+$env:STAFF_NAME = Read-Host "Staff name"
+$env:STAFF_EMAIL = Read-Host "Staff email"
+$securePassword = Read-Host "Staff password" -AsSecureString
+$passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+try {
+  $env:STAFF_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+  npm run staff:provision
+} finally {
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+  Remove-Item Env:STAFF_NAME -ErrorAction SilentlyContinue
+  Remove-Item Env:STAFF_EMAIL -ErrorAction SilentlyContinue
+  Remove-Item Env:STAFF_PASSWORD -ErrorAction SilentlyContinue
+}
+```
+
+The command reports the provisioned staff id, which an organizer can assign to
+one of their events through `POST /api/events/{id}/staff/{staffId}`. Only that
+event's owner can assign or remove the relationship. A staff role alone grants
+no event access; future event staff operations must verify the assignment.
+
+`npm run seed` contains fixed local demo credentials for organizer and attendee
+accounts. It requires the explicit `ALLOW_DEMO_SEED=true` opt-in and refuses to
+run when `NODE_ENV=production`; it does not create a staff account. Never use
+the demo seed for production data. A database seeded before this safeguard may
+still contain the former `staff@demo.test` account and its public password.
+Do not reuse an old demo database outside local development; use a fresh
+production database and provision unique staff credentials.
+
+## Build 9 Stage 3: attendee ticket QR codes
+
+The attendee My Tickets page requests a signed token for each paid booking and
+renders it as a QR code in the browser. The token contains only the booking
+reference and issued-at timestamp; the token endpoint is owner-protected and
+returns a `Cache-Control: no-store` response. QR codes do not prove admission:
+the check-in verification flow is a later Build 9 stage.
+
+Set `TICKET_SIGNING_SECRET` to a unique secret of at least 32 bytes, different
+from `AUTH_SECRET`, before starting the server. Do not commit `.env` or use a
+real secret in source, tests, or docs. The QR encoder is vendored at
+`public/js/qr.js`; its verified source and MIT licence are in
+`docs/third-party-notices.md`.
+
+For local development in PowerShell, generate distinct secrets in the process
+environment:
+
+```powershell
+$env:AUTH_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))"
+$env:TICKET_SIGNING_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))"
+npm start
+```
+
+Clear these values after stopping the server. For production, use the hosting
+platform's secret manager instead of shell history or a checked-in file.
+
+## Build 9 Stage 4: check-in backend
+
+The staff-only `POST /api/checkin` endpoint accepts the event id and signed
+ticket token. The current staff account must be explicitly assigned to that
+event. Check-in verifies the signed booking reference and paid booking state,
+then atomically records `checked_in_at`; repeat scans return the original
+timestamp as `409 ALREADY_CHECKED_IN`. Check-in does not change ticket
+inventory. SQLite databases are upgraded additively when the server starts.
+
+The endpoint reuses the 30-attempt-per-IP-per-minute limiter, including the
+existing explicit trusted-proxy rules. Stage 4 added the backend only; see
+[docs/api-examples.md](docs/api-examples.md) for request and response examples.
+
+## Build 9 Stage 5: staff check-in page
+
+Authenticated staff can open `/checkin` to check tickets for event IDs assigned
+to them by an organizer. Enter the event ID, then scan into the ticket-token
+field with a keyboard-wedge scanner; the scanner types the decoded token like a
+keyboard and its Enter key submits the form. Pasting a token and using the
+submit button is also supported. The page reports first-use time for duplicate
+scans and keeps raw token values and attendee details out of its feedback.
+
+Camera scanning is not supported. The API remains authoritative for staff role,
+event assignment, ticket signature and booking eligibility. This frontend stage
+does not add the CI workflow or claim final Build 9 completion; see
+[docs/build-9.md](docs/build-9.md) for its scope and limitations.

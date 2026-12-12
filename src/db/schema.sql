@@ -1,13 +1,3 @@
--- Build 5: the database schema. Run by src/db/connection.js every time it
--- opens a database. Every statement is IF NOT EXISTS, so running it again on a
--- database that already has data changes nothing.
---
--- The rules that must never be broken live here as constraints, so even a bug
--- in the JavaScript cannot store a booking for a tier that does not exist, or
--- sell more seats than a tier has.
-
--- Build 9: people sign up with an email and password. The password is stored
--- only as a scrypt hash, never as text. connection.js adds password_hash to a
 -- database made before Build 9.
 CREATE TABLE IF NOT EXISTS users (
   id             TEXT PRIMARY KEY,
@@ -26,6 +16,12 @@ CREATE TABLE IF NOT EXISTS events (
   venue         TEXT NOT NULL DEFAULT '',
   starts_at     TEXT NOT NULL,
   status        TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published'))
+);
+
+CREATE TABLE IF NOT EXISTS event_staff_assignments (
+  event_id      TEXT NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+  staff_user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  PRIMARY KEY (event_id, staff_user_id)
 );
 
 CREATE TABLE IF NOT EXISTS ticket_tiers (
@@ -56,6 +52,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   charge_id     TEXT,
   created_at    TEXT NOT NULL,
   paid_at       TEXT,
+  checked_in_at TEXT,
   cancelled_at  TEXT,
   expired_at    TEXT,
   payment_in_progress INTEGER NOT NULL DEFAULT 0 CHECK (

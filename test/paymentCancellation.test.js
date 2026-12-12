@@ -9,6 +9,7 @@ import { createMemoryRepository } from '../src/repositories/memory.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
 import { createBookingService } from '../src/services/bookingService.js';
 import { createEventService } from '../src/services/eventService.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 const NOW = new Date('2026-12-01T12:00:00.000Z');
 const REPOSITORIES = {
@@ -30,6 +31,7 @@ function deferred() {
 }
 
 async function pendingBooking(repository, paymentGateway) {
+  await ensureTestOrganizer(repository);
   const events = createEventService({ repository });
   const bookings = createBookingService({
     repository,

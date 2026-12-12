@@ -8,6 +8,7 @@ import { createWaitlistService } from '../src/services/waitlistService.js';
 import { createEventService } from '../src/services/eventService.js';
 import { createMaintenanceJob } from '../src/jobs/maintenance.js';
 import { createMockPaymentGateway } from '../src/lib/mockPaymentGateway.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 const CREATED = new Date('2026-12-07T12:00:00.000Z');
 
@@ -21,6 +22,7 @@ const REPOSITORIES = {
 
 async function setup(makeRepository, now = () => new Date(CREATED), capacity = 3) {
   const { repository } = makeRepository();
+  await ensureTestOrganizer(repository);
   const gateway = createMockPaymentGateway();
   const events = createEventService({ repository });
   const bookings = createBookingService({ repository, paymentGateway: gateway, now });

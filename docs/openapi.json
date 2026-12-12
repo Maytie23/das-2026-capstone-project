@@ -3,7 +3,7 @@
   "info": {
     "title": "Event Ticketing API",
     "version": "0.9.0",
-    "description": "The Build 4 API: create events and ticket tiers, publish them, search, book, pay with a mock card and cancel.\n\nSince Build 5, data is stored in **SQLite** (`data/ticketing.db`) and survives a restart. When many people book the last seats at the same moment, exactly enough of them succeed and the rest get `SOLD_OUT`.\n\n**Who you are.** Sign up or log in to get a token, then send `Authorization: Bearer <token>`. There are three roles: `attendee` (books and pays), `organizer` (creates and publishes events) and `staff`. The server checks the role on every call.\n\n**Money** is always a whole number of the smallest unit (kobo or cents): `500000` is 5,000.00.\n\n**Errors** always have the same shape: `{ \"error\": { \"code\": \"SOLD_OUT\", \"message\": \"...\" } }`."
+    "description": "The Build 4 API: create events and ticket tiers, publish them, search, book, pay with a mock card and cancel.\n\nSince Build 5, data is stored in **SQLite** (`data/ticketing.db`) and survives a restart. When many people book the last seats at the same moment, exactly enough of them succeed and the rest get `SOLD_OUT`.\n\n**Who you are.** Public signup creates attendees or organizers; staff accounts are provisioned by an operator. Send the signed token as `Authorization: Bearer <token>`. Staff access is limited to events they have been assigned to.\n\n**Money** is always a whole number of the smallest unit (kobo or cents): `500000` is 5,000.00.\n\n**Errors** always have the same shape: `{ \"error\": { \"code\": \"SOLD_OUT\", \"message\": \"...\" } }`."
   },
   "servers": [
     {
@@ -23,6 +23,10 @@
     {
       "name": "Bookings",
       "description": "Attendees book, pay and cancel. Only the person who made a booking can see or change it."
+    },
+    {
+      "name": "Check-in",
+      "description": "Assigned staff validate a signed ticket and record admission."
     },
     {
       "name": "System"
@@ -141,6 +145,25 @@
           },
           "401": {
             "description": "Wrong email or password. Possible codes: `INVALID_CREDENTIALS`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The login attempt limit was reached. Wait for the number of seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another login attempt is allowed.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -775,6 +798,178 @@
         }
       }
     },
+    "/api/events/{id}/staff/{staffId}": {
+      "post": {
+        "tags": [
+          "Events"
+        ],
+        "summary": "Assign staff to an event",
+        "description": "Only the event organizer can assign an existing staff account to their event. Staff role alone does not grant event access.",
+        "operationId": "assignStaffToEvent",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Event id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "staffId",
+            "in": "path",
+            "required": true,
+            "description": "Id of an existing provisioned staff account",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Staff assignment created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffAssignment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The input is missing or wrong. Possible codes: `VALIDATION`, `INVALID_JSON`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or the token is edited or expired. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Your role is not allowed to do this, or the thing is not yours. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The staff account is already assigned to this event. Possible codes: `ALREADY_ASSIGNED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Events"
+        ],
+        "summary": "Remove a staff assignment",
+        "description": "Only the event organizer can remove an assignment from their event.",
+        "operationId": "removeStaffFromEvent",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Event id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "staffId",
+            "in": "path",
+            "required": true,
+            "description": "Id of the assigned staff account",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Staff assignment removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffAssignment"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or the token is edited or expired. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Your role is not allowed to do this, or the thing is not yours. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/bookings": {
       "get": {
         "tags": [
@@ -961,6 +1156,101 @@
           },
           "404": {
             "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/bookings/{reference}/ticket-token": {
+      "get": {
+        "tags": [
+          "Bookings"
+        ],
+        "summary": "Get a signed ticket token",
+        "description": "Returns a signed token only to the attendee who owns a paid booking. The token contains only the booking reference and issued-at timestamp. It is not proof of admission; a check-in service must verify it and the current booking state.",
+        "operationId": "getTicketToken",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "required": true,
+            "description": "Booking reference, for example `A4WMMBBT`",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signed ticket token for QR encoding.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Prevents caching of signed ticket material.",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "token"
+                  ],
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or the token is edited or expired. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Your role is not allowed to do this, or the thing is not yours. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The booking is not paid and cannot receive a ticket token. Possible codes: `INVALID_STATE`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1714,6 +2004,102 @@
           }
         }
       }
+    },
+    "/api/checkin": {
+      "post": {
+        "tags": [
+          "Check-in"
+        ],
+        "summary": "Check in a signed ticket",
+        "description": "Requires the current account to have the staff role and an explicit assignment to the requested event.\nThe signed token authenticates the booking reference; the separate eventId only selects the event being checked in and must match the booking.\nOnly paid, not-yet-checked-in bookings are eligible. Invalid or wrong-event codes return INVALID. A duplicate scan returns ALREADY_CHECKED_IN and the original checkedInAt timestamp.\nCheck-in attempts are limited to 30 per client IP in a rolling minute; 429 responses include Retry-After.",
+        "operationId": "checkIn",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckInRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking was checked in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckInResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid or the signed ticket is malformed, forged, or for another event. Possible codes: `VALIDATION`, `INVALID`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or the token is edited or expired. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Your role is not allowed to do this, or the thing is not yours. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The booking is not eligible or has already been checked in; duplicate responses include the original checkedInAt timestamp. Possible codes: `INVALID_STATE`, `ALREADY_CHECKED_IN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The check-in attempt limit was reached. Wait for the number of seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another check-in attempt is allowed.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1750,6 +2136,11 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Present only for REFUND_AMOUNT_CHANGED; the current server-calculated or persisted prepared amount."
+              },
+              "checkedInAt": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Present only for ALREADY_CHECKED_IN; the timestamp of the original successful check-in."
               }
             }
           }
@@ -1780,10 +2171,24 @@
             "type": "string",
             "enum": [
               "attendee",
-              "organizer",
-              "staff"
+              "organizer"
             ],
             "default": "attendee"
+          }
+        }
+      },
+      "StaffAssignment": {
+        "type": "object",
+        "required": [
+          "eventId",
+          "staffUserId"
+        ],
+        "properties": {
+          "eventId": {
+            "type": "string"
+          },
+          "staffUserId": {
+            "type": "string"
           }
         }
       },
@@ -2073,6 +2478,48 @@
             "minimum": 0
           },
           "refundedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CheckInRequest": {
+        "type": "object",
+        "required": [
+          "eventId",
+          "token"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "eventId": {
+            "type": "string",
+            "description": "Event the staff member is checking in at."
+          },
+          "token": {
+            "type": "string",
+            "description": "The complete signed ticket token encoded in the QR code."
+          }
+        }
+      },
+      "CheckInResult": {
+        "type": "object",
+        "required": [
+          "reference",
+          "eventId",
+          "status",
+          "checkedInAt"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string"
+          },
+          "eventId": {
+            "type": "string"
+          },
+          "status": {
+            "const": "checked_in"
+          },
+          "checkedInAt": {
             "type": "string",
             "format": "date-time"
           }

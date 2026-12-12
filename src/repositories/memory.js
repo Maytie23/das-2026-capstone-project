@@ -1,11 +1,3 @@
-// Build 4: a repository that keeps everything in memory.
-// It only reads and writes. Every rule lives in the services.
-// Build 5 adds src/repositories/sqlite.js with the same async methods. The
-// server uses SQLite; this one stays for fast tests and comparison.
-//
-// Records are copied in and out, so a caller can never change stored data by
-// editing an object it was handed. That is how a real database behaves too.
-
 import { newId, referenceCode } from '../domain/ids.js';
 import { validateWaitlistQuantity, WAITLIST_OFFER_WINDOW_MS } from '../domain/waitlistPolicy.js';
 import { DomainError } from '../domain/errors.js';
@@ -15,6 +7,7 @@ const copy = (record) => (record === undefined ? undefined : structuredClone(rec
 export function createMemoryRepository() {
   const users = new Map(); // userId -> user
   const events = new Map(); // eventId -> event
+  const staffAssignments = new Set();
   const tiers = new Map(); // tierId -> tier
   const bookings = new Map(); // reference -> booking  (O(1) lookup by reference)
   const waitlistEntries = new Map();
@@ -76,6 +69,11 @@ export function createMemoryRepository() {
     },
 
     async insertEvent(event) {
+      const organizer = users.get(event.organizerId);
+      if (!organizer) throw new DomainError('UNAUTHENTICATED', 'Organizer account is no longer available');
+      if (organizer.role !== 'organizer') {
+        throw new DomainError('FORBIDDEN', 'Only organizer accounts can create events');
+      }
       events.set(event.id, copy(event));
       return copy(event);
     },
@@ -91,6 +89,18 @@ export function createMemoryRepository() {
     },
     async listEventsByOrganizer(organizerId) {
       return [...events.values()].filter((event) => event.organizerId === organizerId).map(copy);
+    },
+    async assignStaffToEvent(eventId, staffUserId) {
+      const key = `${eventId}\u0000${staffUserId}`;
+      if (staffAssignments.has(key)) return false;
+      staffAssignments.add(key);
+      return true;
+    },
+    async removeStaffAssignment(eventId, staffUserId) {
+      return staffAssignments.delete(`${eventId}\u0000${staffUserId}`);
+    },
+    async isStaffAssignedToEvent(eventId, staffUserId) {
+      return staffAssignments.has(`${eventId}\u0000${staffUserId}`);
     },
 
     async insertTier(tier) {
@@ -163,6 +173,23 @@ export function createMemoryRepository() {
     async updateBooking(booking) {
       bookings.set(booking.reference, copy(booking));
       return copy(booking);
+    },
+    async checkInBooking(reference, eventId, checkedInAt) {
+      const existing = bookings.get(reference);
+      const eligible = existing
+        && existing.eventId === eventId
+        && existing.status === 'paid'
+        && existing.checkedInAt == null
+        && existing.cancelledAt == null
+        && existing.expiredAt == null
+        && existing.refundedAt == null
+        && existing.refundGatewayRefundId == null
+        && existing.refundGatewaySucceededAt == null;
+      if (!eligible) return { checkedIn: false, booking: copy(existing) };
+
+      const saved = copy({ ...existing, status: 'checked_in', checkedInAt });
+      bookings.set(reference, saved);
+      return { checkedIn: true, booking: copy(saved) };
     },
     async joinWaitlist(tierId, userId, quantity, createdAt) {
       validateWaitlistQuantity(quantity);

@@ -101,6 +101,10 @@ export function createApiClient({ fetchImpl = globalThis.fetch, session = defaul
       return request('/api/bookings', { auth: 'required' });
     },
 
+    getTicketToken(reference) {
+      return request(`/api/bookings/${encodeURIComponent(reference)}/ticket-token`, { auth: 'required' });
+    },
+
     getBooking(reference) {
       return request(`/api/bookings/${encodeURIComponent(reference)}`, { auth: 'required' });
     },
@@ -180,6 +184,13 @@ export function createApiClient({ fetchImpl = globalThis.fetch, session = defaul
         auth: 'required',
       });
     },
+    checkIn(eventId, token) {
+      return request('/api/checkin', {
+        method: 'POST',
+        body: { eventId, token },
+        auth: 'required',
+      });
+    },
   };
 }
 
@@ -193,6 +204,7 @@ export const signup = (...args) => api.signup(...args);
 export const login = (...args) => api.login(...args);
 export const getCurrentUser = (...args) => api.getCurrentUser(...args);
 export const listBookings = (...args) => api.listBookings(...args);
+export const getTicketToken = (...args) => api.getTicketToken(...args);
 export const getBooking = (...args) => api.getBooking(...args);
 export const previewCancellation = (...args) => api.previewCancellation(...args);
 export const cancelBooking = (...args) => api.cancelBooking(...args);
@@ -207,3 +219,4 @@ export const leaveWaitlist = (...args) => api.leaveWaitlist(...args);
 export const listWaitlist = (...args) => api.listWaitlist(...args);
 export const acceptWaitlistOffer = (...args) => api.acceptWaitlistOffer(...args);
 export const declineWaitlistOffer = (...args) => api.declineWaitlistOffer(...args);
+export const checkIn = (...args) => api.checkIn(...args);

@@ -1,7 +1,8 @@
 import * as api from '../api.js';
 import { authPageUrl } from '../authForm.js';
-import { renderBookingList } from '../bookingUi.js';
+import { createTicketQrSection, renderBookingList } from '../bookingUi.js';
 import { session } from '../session.js';
+import { isTicketToken } from '../ticketQr.js';
 import { clear, el, formatMoney } from '../ui.js';
 
 function cancellationErrorMessage(error) {
@@ -159,6 +160,31 @@ function showMessage(message, link) {
   }
 }
 
+async function loadTicketQrCodes(bookings, list) {
+  const cards = Array.from(list.children).slice(0, bookings.length);
+  await Promise.all(bookings.map(async (booking, index) => {
+    if (booking.status !== 'paid') return;
+    const section = Array.from(cards[index].children)
+      .find((child) => child.className === 'ticket-qr');
+    if (!section) return;
+
+    try {
+      const result = await api.getTicketToken(booking.reference);
+      if (!isTicketToken(result?.token)) throw new Error('Invalid ticket token response');
+      booking.ticketToken = result.token;
+      booking.ticketTokenState = 'ready';
+      section.replaceChildren(...Array.from(createTicketQrSection('ready', result.token).children));
+    } catch (error) {
+      if (error?.status === 401 || error?.code === 'UNAUTHENTICATED') {
+        location.assign(authPageUrl('/login', '/tickets'));
+        return;
+      }
+      booking.ticketTokenState = 'failed';
+      section.replaceChildren(...Array.from(createTicketQrSection('failed').children));
+    }
+  }));
+}
+
 async function loadTickets() {
   status.textContent = 'Checking your attendee session…';
   try {
@@ -205,7 +231,11 @@ async function loadTickets() {
       }
       return;
     }
-    const count = renderBookingList(list, result.bookings, cancellationActions);
+    const bookings = result.bookings.map((booking) => booking.status === 'paid'
+      ? { ...booking, ticketTokenState: 'loading' }
+      : booking);
+    const count = renderBookingList(list, bookings, cancellationActions);
+    await loadTicketQrCodes(bookings, list);
     for (const offer of activeOffers) {
       list.append(el('li', { class: 'ticket-card' }, [
         el('h2', { text: 'Active waitlist offer' }),

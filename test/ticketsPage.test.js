@@ -26,6 +26,11 @@ function makeNode(tag) {
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
     addEventListener() {},
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+      }
+    },
   };
 }
 
@@ -38,6 +43,11 @@ function installPage() {
       return selector === '#ticket-status' ? status : list;
     },
     createElement: makeNode,
+    createElementNS(namespace, tag) {
+      const node = makeNode(tag);
+      node.namespace = namespace;
+      return node;
+    },
   };
   globalThis.location = { assign: (path) => assigned.push(path) };
   return { status, list, assigned };
@@ -61,6 +71,13 @@ globalThis.fetch = async (path) => {
     state.bookingRequests = (state.bookingRequests ?? 0) + 1;
     if (state.bookings.throw) throw new Error('transport detail');
     return response(state.bookings.body, state.bookings.status);
+  }
+  if (/^\/api\/bookings\/[^/]+\/ticket-token$/.test(path)) {
+    state.ticketRequests = (state.ticketRequests ?? 0) + 1;
+    if (state.ticketToken?.throw) throw new Error('private transport detail');
+    return response(state.ticketToken?.body ?? {
+      token: 'eyJyZWZlcmVuY2UiOiJBRkJDMjM0NSIsImlzc3VlZEF0IjoxfQ.YWJj',
+    }, state.ticketToken?.status ?? 200);
   }
   throw new Error(`Unexpected request: ${path}`);
 };
@@ -107,13 +124,52 @@ describe('My Tickets page', () => {
 
     assert.match(page.status.textContent, /2 booking/);
     assert.equal(page.list.children.length, 2);
+    assert.equal(state.ticketRequests, 1);
     assert.match(rendered[0], /BK-1/);
     assert.match(rendered[0], /First Event/);
     assert.match(rendered[0], /₦5,000/);
     assert.match(rendered[0], /Paid/);
+    assert.match(rendered[0], /Signed ticket QR code/);
+    assert.doesNotMatch(rendered[0], /1750000000000|Attendee|a@example\.test/);
     assert.match(rendered[1], /BK-2/);
     assert.match(rendered[1], /₦1,250.50/);
     assert.match(rendered[1], /Payment pending/);
+    assert.doesNotMatch(rendered[1], /ticket-qr|Signed ticket QR code/);
+  });
+
+  it('keeps booking details visible when ticket-token retrieval fails or is malformed', async () => {
+    for (const ticketToken of [
+      { status: 500, body: { error: { code: 'INTERNAL_ERROR', message: 'private details' } } },
+      { status: 200, body: { token: 123 } },
+      { throw: true },
+    ]) {
+      storageValues.set('event-ticketing-token', 'attendee-token');
+      state = {
+        me: { status: 200, body: { id: 'a1', name: 'Attendee', email: 'a@example.test', role: 'attendee' } },
+        bookings: {
+          status: 200,
+          body: {
+            bookings: [{
+              reference: 'BK-1',
+              event: { title: 'First Event', startsAt: '2027-01-02T18:00:00Z' },
+              tierName: 'General',
+              quantity: 1,
+              amountCents: 500_000,
+              status: 'paid',
+            }],
+          },
+        },
+        ticketToken,
+      };
+      const page = installPage();
+      await (await loadPage()).pageReady;
+
+      const rendered = JSON.stringify(page.list.children[0]);
+      assert.match(rendered, /First Event/);
+      assert.match(rendered, /QR ticket is temporarily unavailable/);
+      assert.doesNotMatch(rendered, /private details|private transport detail/);
+      assert.match(page.status.textContent, /1 booking/);
+    }
   });
 
   it('shows a helpful empty state with a link back to events', async () => {

@@ -1,11 +1,3 @@
-// Build 9: signed tokens (HS256, the same format as a JWT) with node:crypto.
-//
-// A token is three base64url parts joined by dots:  header.payload.signature
-// The server signs the first two parts with a secret only it knows. Anyone can
-// READ a token, but nobody can change it without breaking the signature.
-// So a token proves who the user is and what role they have, with no database
-// lookup on every request.
-
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');

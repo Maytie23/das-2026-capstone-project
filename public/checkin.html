@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Staff Check-in | Event Ticketing</title>
+    <link rel="stylesheet" href="/css/styles.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">Event Ticketing</a>
+      <nav id="account-navigation" aria-label="Account navigation"></nav>
+      <a href="/docs">API docs</a>
+    </header>
+    <main id="checkin-page" class="auth-main">
+      <h1>Staff check-in</h1>
+      <p id="checkin-access-status" class="status" role="status" aria-live="polite">
+        Verifying your staff account…
+      </p>
+      <section id="checkin-content" class="checkin-panel" hidden>
+        <p>Enter an event ID you are assigned to. Ask the event organizer if you do not have it.</p>
+        <form id="checkin-form" class="checkin-form" method="post" action="/checkin" autocomplete="off">
+          <div class="field">
+            <label for="checkin-event-id">Event ID</label>
+            <input id="checkin-event-id" name="eventId" type="text" autocomplete="off" maxlength="128" required>
+          </div>
+          <div class="field">
+            <label for="checkin-token">Ticket token</label>
+            <input
+              id="checkin-token"
+              name="token"
+              type="text"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="2048"
+              aria-describedby="checkin-scanner-hint"
+              required
+            >
+          </div>
+          <p id="checkin-scanner-hint" class="meta">
+            Keyboard-wedge scanner: focus the token field and scan. The scanner should type the decoded token like a keyboard; pressing Enter submits it. You can also paste the token and select Check in attendee. Camera scanning is not supported.
+          </p>
+          <p id="checkin-status" class="status checkin-result" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div class="checkin-actions">
+            <button id="checkin-submit" class="primary" type="submit">Check in attendee</button>
+            <button id="checkin-clear" type="button">Clear for next attendee</button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <script type="module" src="/js/navigation.js"></script>
+    <script type="module" src="/js/pages/checkin.js"></script>
+  </body>
+</html>

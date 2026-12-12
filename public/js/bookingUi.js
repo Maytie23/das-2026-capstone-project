@@ -1,4 +1,27 @@
 import { clear, el, formatDate, formatMoney } from './ui.js';
+import { createTicketQr } from './ticketQr.js';
+
+export function createTicketQrSection(state, token) {
+  const section = el('section', { class: 'ticket-qr', 'aria-label': 'Ticket QR code' });
+  if (state === 'loading') {
+    section.append(el('p', { class: 'status', text: 'Preparing your signed ticket code…' }));
+  } else if (state === 'ready') {
+    try {
+      section.append(el('h3', { text: 'Ticket QR code' }), createTicketQr(token));
+    } catch {
+      section.append(el('p', {
+        class: 'status',
+        text: 'QR ticket is temporarily unavailable. Your booking details are still available.',
+      }));
+    }
+  } else if (state === 'failed') {
+    section.append(el('p', {
+      class: 'status',
+      text: 'QR ticket is temporarily unavailable. Your booking details are still available.',
+    }));
+  }
+  return section;
+}
 
 export function validateTicketQuantity(tier, quantity) {
   if (!tier || typeof tier.id !== 'string' || !Number.isInteger(tier.seatsLeft) || tier.seatsLeft < 1) {
@@ -112,10 +135,15 @@ export function bookingCard(booking, createCancellationActions) {
     status,
     refundLine,
   ]);
+  const ticketQr = booking.status === 'paid' && booking.ticketTokenState
+    ? createTicketQrSection(booking.ticketTokenState, booking.ticketToken)
+    : null;
+  if (ticketQr) card.append(ticketQr);
   if (createCancellationActions && ['paid', 'pending'].includes(booking.status)) {
     card.append(createCancellationActions(booking, (result) => {
       booking.status = result.status;
       status.textContent = `Status: ${bookingStatusLabel(result.status)}`;
+      if (booking.status !== 'paid') ticketQr?.remove();
       const refundAmountCents = Number.isSafeInteger(result.refundAmountCents)
         ? result.refundAmountCents
         : 0;

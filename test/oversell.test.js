@@ -17,10 +17,12 @@ import { createMemoryRepository } from '../src/repositories/memory.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
 import { createBookingService } from '../src/services/bookingService.js';
 import { createEventService } from '../src/services/eventService.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 const ATTENDEES = 50;
 
 async function setUp(repository, { capacity, alreadySold }) {
+  await ensureTestOrganizer(repository);
   const events = createEventService({ repository });
   const bookings = createBookingService({ repository, paymentGateway: createMockPaymentGateway() });
   const event = await events.createEvent('org-1', { title: 'Last Seat Gala', city: 'Lagos', startsAt: '2026-12-05T17:00:00Z' });

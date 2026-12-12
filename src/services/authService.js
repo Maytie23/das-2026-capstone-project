@@ -1,7 +1,3 @@
-// Build 9: sign up, log in, and say who you are.
-// Passwords are hashed with scrypt and never returned. The token carries the
-// user's id and role, signed with the server's secret.
-
 import { DomainError } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import { requireText } from '../domain/validation.js';
@@ -9,6 +5,7 @@ import { hashPassword, verifyPassword } from '../lib/password.js';
 import { signToken } from '../lib/token.js';
 
 export const ROLES = ['attendee', 'organizer', 'staff'];
+const PUBLIC_SIGNUP_ROLES = ['attendee', 'organizer'];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const publicUser = ({ id, name, email, role }) => ({ id, name, email, role });
@@ -35,7 +32,9 @@ export function createAuthService({ repository, authSecret, now = Date.now, toke
         throw new DomainError('VALIDATION', 'password must be 8 to 200 characters');
       }
       const role = input.role ?? 'attendee';
-      if (!ROLES.includes(role)) throw new DomainError('VALIDATION', `role must be one of ${ROLES.join(', ')}`);
+      if (!PUBLIC_SIGNUP_ROLES.includes(role)) {
+        throw new DomainError('VALIDATION', `role must be one of ${PUBLIC_SIGNUP_ROLES.join(', ')}`);
+      }
 
       if (await repository.findUserByEmail(email)) throw new DomainError('EMAIL_TAKEN', 'That email is already registered');
 

@@ -6,6 +6,7 @@ import { createMemoryRepository } from '../src/repositories/memory.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
 import { createBookingService } from '../src/services/bookingService.js';
 import { createEventService } from '../src/services/eventService.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 const NOW = new Date('2026-12-01T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -22,6 +23,7 @@ async function paidBooking(
   { daysUntilEvent = 10, priceCents = 101, gateway, now = () => new Date(NOW) } = {},
 ) {
   const { repository } = makeRepository();
+  await ensureTestOrganizer(repository);
   const events = createEventService({ repository });
   const paymentGateway = gateway ?? createMockPaymentGateway();
   const bookings = createBookingService({
