@@ -1,10 +1,3 @@
-// Run with: npm run seed:bulk            (2,000 events)
-//           npm run seed:bulk -- 50000   (any number you like)
-// Adds lots of made-up events so you can measure search, sorting and page speed.
-// Needs the demo organizer: run `npm run seed` first (this script also makes it if missing).
-// The data is repeatable: the same number gives the same events every time.
-// Added events are titled "... #1", "... #2" and so on, so they are easy to spot.
-
 import { DATABASE_PATH } from '../src/config.js';
 import { openDatabase } from '../src/db/connection.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
@@ -14,6 +7,10 @@ import { addBulkEvents } from './lib/bulkEvents.js';
 const COUNT = Number(process.argv[2] ?? 2000);
 if (!Number.isInteger(COUNT) || COUNT < 1 || COUNT > 1_000_000) {
   console.error('Give a whole number of events between 1 and 1,000,000, for example: npm run seed:bulk -- 5000');
+  process.exit(1);
+}
+if (process.env.NODE_ENV === 'production' || process.env.ALLOW_DEMO_SEED !== 'true') {
+  console.error('The bulk demo seed is local-only. Set ALLOW_DEMO_SEED=true outside production to run it.');
   process.exit(1);
 }
 

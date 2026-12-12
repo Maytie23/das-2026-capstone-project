@@ -86,13 +86,17 @@ describe('signup and login form behavior', () => {
     assert.equal(safeReturnTo('/event?id=evt-1'), '/event?id=evt-1');
     assert.equal(safeReturnTo('/event?id=event%2Fone'), '/event?id=event%2Fone');
     assert.equal(safeReturnTo('/tickets'), '/tickets');
+    assert.equal(safeReturnTo('/checkin'), '/checkin');
     assert.equal(safeReturnTo('https://attacker.example/event?id=evt-1'), null);
     assert.equal(safeReturnTo('//attacker.example/event?id=evt-1'), null);
     assert.equal(safeReturnTo('/event?next=//attacker.example'), null);
     assert.equal(safeReturnTo('/event?id=evt-1\\@attacker.example'), null);
     assert.equal(authPageUrl('/login', '/event?id=evt-1'), '/login?returnTo=%2Fevent%3Fid%3Devt-1');
+    assert.equal(authPageUrl('/login', '/checkin'), '/login?returnTo=%2Fcheckin');
     assert.equal(destinationForUser({ role: 'attendee' }, '/event?id=evt-1'), '/event?id=evt-1');
+    assert.equal(destinationForUser({ role: 'attendee' }, '/checkin'), '/tickets');
     assert.equal(destinationForUser({ role: 'organizer' }, '/event?id=evt-1'), '/organizer');
+    assert.equal(destinationForUser({ role: 'staff' }, '/checkin'), '/checkin');
   });
 });
 
@@ -118,7 +122,11 @@ describe('role-aware navigation', () => {
     ]);
     assert.equal(destinationForUser({ role: 'attendee' }), '/tickets');
     assert.equal(destinationForUser({ role: 'organizer' }), '/organizer');
-    assert.deepEqual(navigationItemsForUser({ role: 'staff' }).map((item) => item.label), ['Events', 'Log out']);
+    assert.deepEqual(navigationItemsForUser({ role: 'staff' }), [
+      { label: 'Events', href: '/' },
+      { label: 'Staff Check-in', href: '/checkin' },
+      { label: 'Log out', action: 'logout' },
+    ]);
   });
 
   it('replaces stale links after session verification fails and never renders a cached role', async () => {

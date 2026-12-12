@@ -1,11 +1,3 @@
-// Build 9: password hashing with scrypt from node:crypto.
-//
-// Never store a password. Store a hash: a one-way scramble that is slow on
-// purpose, so guessing millions of passwords takes too long. Every password gets
-// its own random salt, so two people with the same password get different hashes.
-//
-// The stored text looks like  scrypt:<salt>:<hash>  (both in base64).
-
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 

@@ -1,7 +1,3 @@
-// Run with: npm run benchmark
-// Why do we keep bookings in a Map keyed by reference code?
-// Finding one booking in an array is O(n). In a Map it is O(1).
-
 import { referenceCode } from '../src/domain/ids.js';
 
 const BOOKINGS = 100_000;

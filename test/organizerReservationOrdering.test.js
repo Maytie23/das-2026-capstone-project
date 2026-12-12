@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createMemoryRepository } from '../src/repositories/memory.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 async function reservationOrder(repository) {
+  await ensureTestOrganizer(repository, 'organizer-1');
   await repository.insertEvent({
     id: 'event-1',
     organizerId: 'organizer-1',

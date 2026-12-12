@@ -1,12 +1,3 @@
-// Run with: npm run oversell
-// Fifty people try to buy the last ticket at the same moment.
-//
-// It runs twice, each time on a fresh SQLite database:
-//   1. the Build 4 way: read the tier, check for room in JavaScript, then save
-//      `sold + 1`. Every request reads "1 seat left" before any of them saves.
-//   2. the Build 5 way: the booking service, which takes the seat with one
-//      atomic UPDATE and looks at how many rows changed.
-
 import { openDatabase } from '../src/db/connection.js';
 import { DomainError } from '../src/domain/errors.js';
 import { newId, referenceCode } from '../src/domain/ids.js';

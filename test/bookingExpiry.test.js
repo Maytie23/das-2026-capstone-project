@@ -7,6 +7,7 @@ import { createMemoryRepository } from '../src/repositories/memory.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
 import { createBookingService } from '../src/services/bookingService.js';
 import { createEventService } from '../src/services/eventService.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 const CREATED = new Date('2026-12-07T12:00:00.000Z');
 const HOLD_MS = 15 * 60 * 1000;
@@ -21,6 +22,7 @@ const REPOSITORIES = {
 
 async function setup(makeRepository, now) {
   const { repository } = makeRepository();
+  await ensureTestOrganizer(repository);
   const events = createEventService({ repository });
   const gateway = createMockPaymentGateway();
   const bookings = createBookingService({ repository, paymentGateway: gateway, now });
@@ -117,6 +119,7 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         },
       };
       const { repository } = makeRepository();
+      await ensureTestOrganizer(repository);
       const events = createEventService({ repository });
       const bookings = createBookingService({
         repository,

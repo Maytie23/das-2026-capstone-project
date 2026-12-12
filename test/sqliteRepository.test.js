@@ -6,11 +6,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { openDatabase } from '../src/db/connection.js';
 import { createMockPaymentGateway } from '../src/lib/mockPaymentGateway.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
 import { createBookingService } from '../src/services/bookingService.js';
 import { createEventService } from '../src/services/eventService.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 function services(repository) {
   return {
@@ -19,7 +21,8 @@ function services(repository) {
   };
 }
 
-async function publishedTier(events, tier = {}) {
+async function publishedTier(events, repository, tier = {}) {
+  await ensureTestOrganizer(repository);
   const event = await events.createEvent('org-1', { title: 'Lagos Tech Meetup', city: 'Lagos', startsAt: '2026-12-05T17:00:00Z' });
   const added = await events.addTier('org-1', event.id, { name: 'General', priceCents: 500000, capacity: 5, ...tier });
   await events.publishEvent('org-1', event.id);
@@ -74,11 +77,16 @@ describe('SQLite repository', () => {
       assert.ok(columns.includes('refunded_at'));
       assert.ok(columns.includes('refund_gateway_refund_id'));
       assert.ok(columns.includes('refund_gateway_succeeded_at'));
+      assert.ok(columns.includes('checked_in_at'));
       const waitlistTables = migrated.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'waitlist_%'",
       ).all().map((row) => row.name);
       assert.ok(waitlistTables.includes('waitlist_entries'));
       assert.ok(waitlistTables.includes('waitlist_offers'));
+      const assignmentTables = migrated.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'event_staff_assignments'",
+      ).all().map((row) => row.name);
+      assert.deepEqual(assignmentTables, ['event_staff_assignments']);
       repository = createSqliteRepository({ db: migrated });
       const saved = await repository.findBookingByReference('LEGACY01');
       assert.equal(saved.id, 'legacy-booking');
@@ -99,6 +107,7 @@ describe('SQLite repository', () => {
       assert.equal(saved.refundedAt, undefined);
       assert.equal(saved.refundGatewayRefundId, undefined);
       assert.equal(saved.refundGatewaySucceededAt, undefined);
+      assert.equal(saved.checkedInAt, undefined);
       const updated = await repository.updateBooking({
         ...saved,
         paidAt: '2026-12-01T12:06:00.000Z',
@@ -122,7 +131,7 @@ describe('SQLite repository', () => {
     try {
       const first = createSqliteRepository({ path });
       const { events, bookings } = services(first);
-      const { event, tier } = await publishedTier(events);
+      const { event, tier } = await publishedTier(events, first);
       const booking = await bookings.book('ada', { tierId: tier.id, quantity: 2 });
       await bookings.pay('ada', booking.reference, { paymentToken: 'tok_success' });
       first.close();
@@ -141,10 +150,69 @@ describe('SQLite repository', () => {
     }
   });
 
+  it('allows exactly one check-in across independent SQLite connections and persists the first timestamp', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ticketing-checkin-race-'));
+    const path = join(directory, 'ticketing.db');
+    let repository;
+    const workers = [];
+    try {
+      repository = createSqliteRepository({ path });
+      const { events, bookings } = services(repository);
+      const { event, tier } = await publishedTier(events, repository);
+      const booking = await bookings.book('checkin-attendee', { tierId: tier.id, quantity: 1 });
+      await bookings.pay('checkin-attendee', booking.reference, { paymentToken: 'tok_success' });
+      repository.close();
+      repository = undefined;
+
+      for (let index = 0; index < 2; index += 1) {
+        const worker = new Worker(new URL('../scripts/checkin-race-worker.js', import.meta.url), {
+          workerData: {
+            path,
+            reference: booking.reference,
+            eventId: event.id,
+            checkedInAt: `2026-12-05T17:00:0${index}.000Z`,
+          },
+        });
+        workers.push(worker);
+        await new Promise((resolve, reject) => {
+          worker.on('message', (message) => {
+            if (message.type === 'ready') resolve();
+            if (message.type === 'error') reject(new Error(message.message));
+          });
+          worker.once('error', reject);
+        });
+      }
+
+      const workerResults = workers.map((worker) => new Promise((resolve, reject) => {
+        worker.on('message', (message) => {
+          if (message.type === 'result') resolve(message.result);
+          if (message.type === 'error') reject(new Error(message.message));
+        });
+        worker.once('error', reject);
+      }));
+      for (const worker of workers) worker.postMessage('start');
+      const checkedIn = await Promise.all(workerResults);
+
+      assert.equal(checkedIn.filter((result) => result.checkedIn).length, 1);
+      assert.equal(checkedIn.filter((result) => !result.checkedIn).length, 1);
+      assert.equal(checkedIn[0].status, 'checked_in');
+      assert.equal(checkedIn[0].checkedInAt, checkedIn[1].checkedInAt);
+
+      repository = createSqliteRepository({ path });
+      const persisted = await repository.findBookingByReference(booking.reference);
+      assert.equal(persisted.status, 'checked_in');
+      assert.equal(persisted.checkedInAt, checkedIn[0].checkedInAt);
+    } finally {
+      for (const worker of workers) await worker.terminate();
+      repository?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('returns records shaped like the in-memory repository, without empty fields', async () => {
     const repository = createSqliteRepository();
     const { events, bookings } = services(repository);
-    const { tier } = await publishedTier(events);
+    const { tier } = await publishedTier(events, repository);
     const booking = await bookings.book('ada', { tierId: tier.id, quantity: 1 });
     const stored = await repository.findBookingByReference(booking.reference);
     assert.deepEqual(Object.keys(stored).sort(), [
@@ -158,6 +226,7 @@ describe('SQLite repository', () => {
     const repository = createSqliteRepository();
     const { events } = services(repository);
     const title = "Robert'); DROP TABLE events; --";
+    await ensureTestOrganizer(repository);
     const created = await events.createEvent('org-1', { title, city: 'Lagos', startsAt: '2026-12-05T17:00:00Z' });
     assert.equal((await repository.findEvent(created.id)).title, title);
     assert.equal(await repository.findEvent("' OR '1'='1"), undefined);
@@ -168,7 +237,7 @@ describe('SQLite repository', () => {
   it('reserveSeats takes seats only while there is room, and releaseSeats gives them back', async () => {
     const repository = createSqliteRepository();
     const { events } = services(repository);
-    const { tier } = await publishedTier(events, { capacity: 3 });
+    const { tier } = await publishedTier(events, repository, { capacity: 3 });
     assert.equal(await repository.reserveSeats(tier.id, 2), true);
     assert.equal(await repository.reserveSeats(tier.id, 2), false);
     assert.equal(await repository.reserveSeats(tier.id, 1), true);
@@ -184,7 +253,7 @@ describe('SQLite repository', () => {
     const repository = createSqliteRepository({ db });
     try {
       const { events, bookings } = services(repository);
-      const { tier } = await publishedTier(events, { capacity: 1 });
+      const { tier } = await publishedTier(events, repository, { capacity: 1 });
       db.exec(`
         CREATE TRIGGER reject_booking_insert
         BEFORE INSERT ON bookings

@@ -1,12 +1,7 @@
-// API routes. Each handler only translates HTTP into a service call and the
-// result back into HTTP. No business rules here.
-//
-// Build 9: who is calling comes from a signed token (Authorization: Bearer ...),
-// and each route says which roles may use it.
-
 import { createGuards } from './guards.js';
 import { openApiDocument } from './openapi.js';
 import { DomainError } from '../domain/errors.js';
+import { createCheckInRateLimiter, createLoginRateLimiter } from '../lib/rateLimit.js';
 
 // Query strings are always text. Turn the number and flag fields into real
 // types, and let the domain rules decide whether they are valid.
@@ -51,14 +46,43 @@ function searchCriteria(query) {
   };
 }
 
-export function registerApiRoutes(router, { eventService, bookingService, waitlistService, authService, authSecret, now }) {
-  const { optionalUser, requireUser, requireRole } = createGuards({ authSecret, now });
+export function registerApiRoutes(
+  router,
+  {
+    eventService,
+    bookingService,
+    checkInService,
+    waitlistService,
+    authService,
+    authSecret,
+    now,
+    repository,
+    trustedProxyIps = [],
+  },
+) {
+  const {
+    optionalUser,
+    requireUser,
+    requireRole,
+    requireCurrentRole,
+    requireAssignedStaffForEvent,
+  } = createGuards({ authSecret, now, repository });
+  const loginRateLimiter = createLoginRateLimiter({ now, trustedProxyIps });
+  const checkInRateLimiter = createCheckInRateLimiter({ now, trustedProxyIps });
 
   router.get('/openapi.json', () => ({ status: 200, body: openApiDocument }));
 
   // --- Accounts: anyone can reach these two ---
   router.post('/api/auth/signup', async ({ body }) => ({ status: 201, body: await authService.signup(body) }));
-  router.post('/api/auth/login', async ({ body }) => ({ status: 200, body: await authService.login(body) }));
+  router.post('/api/auth/login', async ({ request, body }) => {
+    const attempt = loginRateLimiter.consume(request);
+    if (!attempt.allowed) {
+      throw new DomainError('RATE_LIMITED', 'Too many login attempts. Try again later.', {
+        retryAfterSeconds: attempt.retryAfterSeconds,
+      });
+    }
+    return { status: 200, body: await authService.login(body) };
+  });
   router.get('/api/auth/me', async ({ request }) => ({
     status: 200,
     body: await authService.me(requireUser(request).id),
@@ -67,7 +91,7 @@ export function registerApiRoutes(router, { eventService, bookingService, waitli
   // --- Events: organizers write, everyone reads ---
   router.post('/api/events', async ({ request, body }) => ({
     status: 201,
-    body: await eventService.createEvent(requireRole(request, 'organizer').id, body),
+    body: await eventService.createEvent((await requireRole(request, 'organizer')).id, body),
   }));
 
   router.get('/api/events', async ({ query }) => ({
@@ -81,83 +105,133 @@ export function registerApiRoutes(router, { eventService, bookingService, waitli
   // The organizer's own events, drafts included.
   router.get('/api/my/events', async ({ request }) => ({
     status: 200,
-    body: { events: await eventService.listOwnEvents(requireRole(request, 'organizer').id) },
+    body: { events: await eventService.listOwnEvents((await requireRole(request, 'organizer')).id) },
   }));
   router.get('/api/my/reservations', async ({ request }) => ({
     status: 200,
-    body: { bookings: await bookingService.listOrganizerReservations(requireRole(request, 'organizer').id) },
+    body: { bookings: await bookingService.listOrganizerReservations((await requireRole(request, 'organizer')).id) },
   }));
 
-  router.get('/api/events/:id', async ({ request, params }) => ({
-    status: 200,
-    body: await eventService.getEvent(optionalUser(request)?.id, params.id),
-  }));
+  router.get('/api/events/:id', async ({ request, params }) => {
+    const user = await optionalUser(request);
+    return {
+      status: 200,
+      body: await eventService.getEvent(user?.role === 'organizer' ? user.id : undefined, params.id),
+    };
+  });
 
   router.post('/api/events/:id/tiers', async ({ request, params, body }) => ({
     status: 201,
-    body: await eventService.addTier(requireRole(request, 'organizer').id, params.id, body),
+    body: await eventService.addTier((await requireRole(request, 'organizer')).id, params.id, body),
   }));
 
   router.post('/api/events/:id/publish', async ({ request, params }) => ({
     status: 200,
-    body: await eventService.publishEvent(requireRole(request, 'organizer').id, params.id),
+    body: await eventService.publishEvent((await requireRole(request, 'organizer')).id, params.id),
   }));
 
   router.post('/api/events/:id/unpublish', async ({ request, params }) => ({
     status: 200,
-    body: await eventService.unpublishEvent(requireRole(request, 'organizer').id, params.id),
+    body: await eventService.unpublishEvent((await requireRole(request, 'organizer')).id, params.id),
+  }));
+  router.post('/api/events/:id/staff/:staffId', async ({ request, params }) => ({
+    status: 201,
+    body: await eventService.assignStaff(
+      (await requireCurrentRole(request, 'organizer')).id,
+      params.id,
+      params.staffId,
+    ),
+  }));
+  router.delete('/api/events/:id/staff/:staffId', async ({ request, params }) => ({
+    status: 200,
+    body: await eventService.removeStaffAssignment(
+      (await requireCurrentRole(request, 'organizer')).id,
+      params.id,
+      params.staffId,
+    ),
   }));
 
   // --- Bookings: attendees only, and only their own ---
   router.post('/api/bookings', async ({ request, body }) => ({
     status: 201,
-    body: await bookingService.book(requireRole(request, 'attendee').id, body),
+    body: await bookingService.book((await requireRole(request, 'attendee')).id, body),
   }));
 
   router.get('/api/bookings', async ({ request }) => ({
     status: 200,
-    body: { bookings: await bookingService.listMine(requireRole(request, 'attendee').id) },
+    body: { bookings: await bookingService.listMine((await requireRole(request, 'attendee')).id) },
   }));
 
   router.get('/api/bookings/:reference', async ({ request, params }) => ({
     status: 200,
-    body: await bookingService.getBooking(requireRole(request, 'attendee').id, params.reference),
+    body: await bookingService.getBooking((await requireRole(request, 'attendee')).id, params.reference),
+  }));
+  router.get('/api/bookings/:reference/ticket-token', async ({ request, params }) => ({
+    status: 200,
+    body: await bookingService.getTicketToken((await requireRole(request, 'attendee')).id, params.reference),
+    headers: { 'cache-control': 'no-store' },
   }));
   router.get('/api/bookings/:reference/cancellation-preview', async ({ request, params }) => ({
     status: 200,
-    body: await bookingService.previewCancellation(requireRole(request, 'attendee').id, params.reference),
+    body: await bookingService.previewCancellation((await requireRole(request, 'attendee')).id, params.reference),
   }));
 
   router.post('/api/bookings/:reference/pay', async ({ request, params, body }) => ({
     status: 200,
-    body: await bookingService.pay(requireRole(request, 'attendee').id, params.reference, body),
+    body: await bookingService.pay((await requireRole(request, 'attendee')).id, params.reference, body),
   }));
 
   router.post('/api/bookings/:reference/cancel', async ({ request, params, body }) => ({
     status: 200,
-    body: await bookingService.cancel(requireRole(request, 'attendee').id, params.reference, body),
+    body: await bookingService.cancel((await requireRole(request, 'attendee')).id, params.reference, body),
   }));
 
   router.post('/api/tiers/:tierId/waitlist', async ({ request, params, body }) => ({
     status: 201,
-    body: await waitlistService.join(requireRole(request, 'attendee').id, params.tierId, body),
+    body: await waitlistService.join((await requireRole(request, 'attendee')).id, params.tierId, body),
   }));
   router.delete('/api/waitlist/:entryId', async ({ request, params }) => ({
     status: 200,
-    body: await waitlistService.leave(requireRole(request, 'attendee').id, params.entryId),
+    body: await waitlistService.leave((await requireRole(request, 'attendee')).id, params.entryId),
   }));
   router.get('/api/waitlist', async ({ request }) => ({
     status: 200,
-    body: await waitlistService.listMine(requireRole(request, 'attendee').id),
+    body: await waitlistService.listMine((await requireRole(request, 'attendee')).id),
   }));
   router.post('/api/offers/:offerId/accept', async ({ request, params }) => ({
     status: 200,
-    body: await waitlistService.accept(requireRole(request, 'attendee').id, params.offerId),
+    body: await waitlistService.accept((await requireRole(request, 'attendee')).id, params.offerId),
   }));
   router.post('/api/offers/:offerId/decline', async ({ request, params }) => ({
     status: 200,
-    body: await waitlistService.decline(requireRole(request, 'attendee').id, params.offerId),
+    body: await waitlistService.decline((await requireRole(request, 'attendee')).id, params.offerId),
   }));
+
+  router.post('/api/checkin', async ({ request, body }) => {
+    const attempt = checkInRateLimiter.consume(request);
+    if (!attempt.allowed) {
+      throw new DomainError('RATE_LIMITED', 'Too many check-in attempts. Try again later.', {
+        retryAfterSeconds: attempt.retryAfterSeconds,
+      });
+    }
+
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      throw new DomainError('VALIDATION', 'Request body must be an object with eventId and token');
+    }
+    if (Object.keys(body).some((key) => key !== 'eventId' && key !== 'token')) {
+      throw new DomainError('VALIDATION', 'Only eventId and token are accepted');
+    }
+    if (typeof body.eventId !== 'string' || body.eventId.trim() === '') {
+      throw new DomainError('VALIDATION', 'eventId is required');
+    }
+
+    const eventId = body.eventId.trim();
+    await requireAssignedStaffForEvent(request, eventId);
+    return {
+      status: 200,
+      body: await checkInService.checkIn(eventId, body.token),
+    };
+  });
 
   return router;
 }

@@ -1,11 +1,3 @@
-// Booking rules for the API: book, pay (mock), cancel.
-//
-// Overselling (Build 5): in Build 4 we read the tier, checked for room, and then
-// saved `sold + quantity`. With an `await` between the read and the save, fifty
-// requests could all read "1 seat left" and all succeed. The repository now
-// reserves seats and inserts the booking atomically, and the changed-row count
-// tells SQLite whether the request won the seat.
-
 import { assertTransition } from '../domain/bookingStateMachine.js';
 import { isPendingBookingExpired } from '../domain/bookingHold.js';
 import { DomainError } from '../domain/errors.js';
@@ -47,7 +39,7 @@ function assertExpectedRefundAmount(expectedAmountCents, actualAmountCents) {
   }
 }
 
-export function createBookingService({ repository, paymentGateway, now }) {
+export function createBookingService({ repository, paymentGateway, now, ticketTokenSigner }) {
   const clock = createClock({ now });
 
   async function getOwnBooking(actorId, reference) {
@@ -121,6 +113,15 @@ export function createBookingService({ repository, paymentGateway, now }) {
 
     async getBooking(actorId, reference) {
       return toPublicBooking(await getOwnBooking(requireActor(actorId), reference));
+    },
+
+    async getTicketToken(actorId, reference) {
+      const booking = await getOwnBooking(requireActor(actorId), reference);
+      if (booking.status !== 'paid') {
+        throw new DomainError('INVALID_STATE', 'A signed ticket is available only for a paid booking');
+      }
+      if (!ticketTokenSigner) throw new Error('Ticket signer is not configured');
+      return { token: ticketTokenSigner.sign(booking.reference) };
     },
 
     async previewCancellation(actorId, reference) {

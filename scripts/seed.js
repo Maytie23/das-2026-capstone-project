@@ -1,16 +1,3 @@
-// Run with: npm run seed
-// Fills the server's SQLite database with three demo accounts, 4 real-looking
-// events, and 2,000 generated events for testing search and paging.
-//   npm run seed             the default: 4 events + 2,000 generated
-//   npm run seed -- 50000    a bigger test set
-//   npm run seed -- 0        only the 4 events
-// Safe to run twice: accounts that exist are skipped, the 4 events are only added
-// to an empty database, and generated events are only topped up to the number asked for.
-//
-// Demo logins (for local use only, the password is public):
-//   organizer@demo.test, attendee@demo.test, staff@demo.test
-//   password: demo-password-1
-
 import { DATABASE_PATH } from '../src/config.js';
 import { openDatabase } from '../src/db/connection.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
@@ -23,12 +10,15 @@ if (!Number.isInteger(BULK) || BULK < 0 || BULK > 1_000_000) {
   console.error('Give a whole number between 0 and 1,000,000, for example: npm run seed -- 5000');
   process.exit(1);
 }
+if (process.env.NODE_ENV === 'production' || process.env.ALLOW_DEMO_SEED !== 'true') {
+  console.error('The demo seed is local-only. Set ALLOW_DEMO_SEED=true outside production to run it.');
+  process.exit(1);
+}
 
 const DEMO_PASSWORD = 'demo-password-1';
 const DEMO_USERS = [
   { name: 'Demo Organizer', email: 'organizer@demo.test', role: 'organizer' },
   { name: 'Demo Attendee', email: 'attendee@demo.test', role: 'attendee' },
-  { name: 'Demo Staff', email: 'staff@demo.test', role: 'staff' },
 ];
 
 const EVENTS = [

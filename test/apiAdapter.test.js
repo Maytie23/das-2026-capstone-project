@@ -190,6 +190,48 @@ describe('real API adapter', () => {
     assert.deepEqual(calls, expectedPaths);
   });
 
+  it('retrieves a ticket token through the authenticated booking route', async () => {
+    let request;
+    const api = createApiClient({
+      session: makeSession('attendee-token'),
+      fetchImpl: async (url, options) => {
+        request = { url, options };
+        return jsonResponse({ token: 'signed.ticket-token' });
+      },
+    });
+
+    assert.deepEqual(await api.getTicketToken('REF/1'), { token: 'signed.ticket-token' });
+    assert.equal(request.url, '/api/bookings/REF%2F1/ticket-token');
+    assert.equal(request.options.method, 'GET');
+    assert.equal(request.options.headers.Authorization, 'Bearer attendee-token');
+  });
+
+  it('submits check-in using the authenticated backend request contract', async () => {
+    let request;
+    const api = createApiClient({
+      session: makeSession('staff-token'),
+      fetchImpl: async (url, options) => {
+        request = { url, options };
+        return jsonResponse({
+          reference: 'BK123456',
+          eventId: 'event-1',
+          status: 'checked_in',
+          checkedInAt: '2027-01-15T12:00:00.000Z',
+        });
+      },
+    });
+
+    const result = await api.checkIn('event-1', 'signed-ticket-token');
+    assert.equal(request.url, '/api/checkin');
+    assert.equal(request.options.method, 'POST');
+    assert.equal(request.options.headers.Authorization, 'Bearer staff-token');
+    assert.deepEqual(JSON.parse(request.options.body), {
+      eventId: 'event-1',
+      token: 'signed-ticket-token',
+    });
+    assert.equal(result.status, 'checked_in');
+  });
+
   it('derives only a display countdown from createdAt and sends paymentToken unchanged', async () => {
     const calls = [];
     const api = createApiClient({

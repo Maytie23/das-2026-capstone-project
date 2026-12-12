@@ -6,10 +6,15 @@ import assert from 'node:assert/strict';
 import { createTicketingServer } from '../src/server.js';
 import { createMemoryRepository } from '../src/repositories/memory.js';
 import { createSqliteRepository } from '../src/repositories/sqlite.js';
+import { openDatabase } from '../src/db/connection.js';
+import { createGuards } from '../src/http/guards.js';
+import { createStaffProvisioningService } from '../src/services/staffProvisioningService.js';
 import { hashPassword, verifyPassword } from '../src/lib/password.js';
 import { signToken, verifyToken } from '../src/lib/token.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 const SECRET = 'test-secret-test-secret';
+const TICKET_SECRET = 'auth-test-ticket-signing-secret-0001';
 
 describe('password hashing', () => {
   it('verifies the right password and refuses a wrong one', async () => {
@@ -35,6 +40,30 @@ describe('tokens', () => {
     const claims = verifyToken(signToken({ sub: 'u1', role: 'attendee' }, SECRET), SECRET);
     assert.equal(claims.sub, 'u1');
     assert.equal(claims.role, 'attendee');
+  });
+
+  describe('ticket-signing application configuration', () => {
+    it('rejects missing, weak, or authentication-secret reuse during server construction', () => {
+      for (const ticketSigningSecret of [null, 'short']) {
+        assert.throws(
+          () => createTicketingServer({
+            repository: createMemoryRepository(),
+            authSecret: SECRET,
+            ticketSigningSecret,
+          }),
+          /TICKET_SIGNING_SECRET/,
+        );
+      }
+
+      assert.throws(
+        () => createTicketingServer({
+          repository: createMemoryRepository(),
+          authSecret: TICKET_SECRET,
+          ticketSigningSecret: TICKET_SECRET,
+        }),
+        /different from AUTH_SECRET/,
+      );
+    });
   });
 
   it('rejects a token signed with another secret', () => {
@@ -64,16 +93,34 @@ describe('tokens', () => {
   });
 });
 
-for (const [name, makeRepository] of Object.entries({ memory: createMemoryRepository, sqlite: createSqliteRepository })) {
+const REPOSITORIES = {
+  memory: () => ({ repository: createMemoryRepository() }),
+  sqlite: () => {
+    const db = openDatabase();
+    return { repository: createSqliteRepository({ db }), db };
+  },
+};
+
+for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
   describe(`accounts and roles (${name} repository)`, () => {
     let server;
     let baseUrl;
     let nowMs;
+    let repository;
+    let db;
 
     beforeEach(async () => {
       if (server) await new Promise((resolve) => server.close(resolve));
+      if (repository) repository.close?.();
       nowMs = Date.now();
-      server = createTicketingServer({ repository: makeRepository(), authSecret: SECRET });
+      const created = makeRepository();
+      repository = created.repository;
+      db = created.db;
+      server = createTicketingServer({
+        repository,
+        authSecret: SECRET,
+        ticketSigningSecret: TICKET_SECRET,
+      });
       await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', resolve);
@@ -83,6 +130,7 @@ for (const [name, makeRepository] of Object.entries({ memory: createMemoryReposi
 
     after(async () => {
       if (server) await new Promise((resolve) => server.close(resolve));
+      repository?.close?.();
     });
 
     async function call(method, path, { token, body } = {}) {
@@ -107,6 +155,25 @@ for (const [name, makeRepository] of Object.entries({ memory: createMemoryReposi
       assert.equal(result.status, status);
       assert.equal(result.body.error.code, code);
     };
+    async function removeUser(userId) {
+      if (db) {
+        assert.equal(db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes, 1);
+        return;
+      }
+      const findUserById = repository.findUserById.bind(repository);
+      repository.findUserById = async (id) => (id === userId ? undefined : findUserById(id));
+    }
+    async function changeUserRole(userId, role) {
+      if (db) {
+        assert.equal(db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, userId).changes, 1);
+        return;
+      }
+      const findUserById = repository.findUserById.bind(repository);
+      repository.findUserById = async (id) => {
+        const user = await findUserById(id);
+        return id === userId && user ? { ...user, role } : user;
+      };
+    }
 
     async function publishedEvent(organizerToken) {
       const event = await call('POST', '/api/events', {
@@ -138,6 +205,12 @@ for (const [name, makeRepository] of Object.entries({ memory: createMemoryReposi
         assertError(await call('POST', '/api/auth/signup', { body: account('ada', 'attendee', { password: 'short' }) }), 400, 'VALIDATION');
         assertError(await call('POST', '/api/auth/signup', { body: account('ada', 'attendee', { email: 'not-an-email' }) }), 400, 'VALIDATION');
         assertError(await call('POST', '/api/auth/signup', { body: account('ada', 'admin') }), 400, 'VALIDATION');
+      });
+
+      it('rejects public staff self-registration without creating an account', async () => {
+        const result = await call('POST', '/api/auth/signup', { body: account('door', 'staff') });
+        assertError(result, 400, 'VALIDATION');
+        assert.equal(await repository.findUserByEmail('door@example.com'), undefined);
       });
 
       it('rejects an email that is already registered, whatever its capital letters', async () => {
@@ -179,6 +252,124 @@ for (const [name, makeRepository] of Object.entries({ memory: createMemoryReposi
     });
 
     describe('roles are checked on the server', () => {
+      it('does not let a deleted organizer token create an event or mutate events', async () => {
+        const deletedOrganizer = await signUp('deleted-organizer', 'organizer');
+        const owner = await signUp('event-owner', 'organizer');
+        const { eventId } = await publishedEvent(owner);
+        const deletedUserId = (await call('GET', '/api/auth/me', { token: deletedOrganizer })).body.id;
+
+        await removeUser(deletedUserId);
+
+        assertError(
+          await call('POST', '/api/events', {
+            token: deletedOrganizer,
+            body: { title: 'Resurrected', city: 'Lagos', startsAt: '2027-02-01T17:00:00Z' },
+          }),
+          401,
+          'UNAUTHENTICATED',
+        );
+        assertError(
+          await call('POST', `/api/events/${eventId}/tiers`, {
+            token: deletedOrganizer,
+            body: { name: 'VIP', priceCents: 1000, capacity: 1 },
+          }),
+          401,
+          'UNAUTHENTICATED',
+        );
+        assertError(await call('GET', `/api/events/${eventId}`, { token: deletedOrganizer }), 401, 'UNAUTHENTICATED');
+        assert.equal(await repository.findUserById(deletedUserId), undefined);
+      });
+
+      it('rejects organizer-only operations after a token holder is demoted', async () => {
+        const organizer = await signUp('demoted-organizer', 'organizer');
+        const { eventId } = await publishedEvent(organizer);
+        const draft = await call('POST', '/api/events', {
+          token: organizer,
+          body: { title: 'Private draft', city: 'Lagos', startsAt: '2027-03-01T17:00:00Z' },
+        });
+        assert.equal(draft.status, 201);
+        const userId = (await call('GET', '/api/auth/me', { token: organizer })).body.id;
+
+        await changeUserRole(userId, 'attendee');
+
+        assertError(
+          await call('POST', '/api/events', {
+            token: organizer,
+            body: { title: 'No longer allowed', city: 'Lagos', startsAt: '2027-02-01T17:00:00Z' },
+          }),
+          403,
+          'FORBIDDEN',
+        );
+        assertError(await call('POST', `/api/events/${eventId}/unpublish`, { token: organizer }), 403, 'FORBIDDEN');
+        assertError(await call('GET', `/api/events/${draft.body.id}`, { token: organizer }), 404, 'NOT_FOUND');
+      });
+
+      it('does not let a deleted attendee token use booking routes', async () => {
+        const organizer = await signUp('booking-organizer', 'organizer');
+        const attendee = await signUp('deleted-attendee', 'attendee');
+        const { tierId } = await publishedEvent(organizer);
+        const attendeeId = (await call('GET', '/api/auth/me', { token: attendee })).body.id;
+
+        await removeUser(attendeeId);
+
+        assertError(await call('GET', '/api/bookings', { token: attendee }), 401, 'UNAUTHENTICATED');
+        assertError(
+          await call('POST', '/api/bookings', { token: attendee, body: { tierId, quantity: 1 } }),
+          401,
+          'UNAUTHENTICATED',
+        );
+      });
+
+      it('rejects attendee-only operations after a token holder is demoted', async () => {
+        const organizer = await signUp('attendee-feature-organizer', 'organizer');
+        const attendee = await signUp('demoted-attendee', 'attendee');
+        const { tierId } = await publishedEvent(organizer);
+        const attendeeId = (await call('GET', '/api/auth/me', { token: attendee })).body.id;
+
+        await changeUserRole(attendeeId, 'staff');
+
+        assertError(await call('GET', '/api/bookings', { token: attendee }), 403, 'FORBIDDEN');
+        assertError(
+          await call('POST', '/api/bookings', { token: attendee, body: { tierId, quantity: 1 } }),
+          403,
+          'FORBIDDEN',
+        );
+      });
+
+      it('requires a current organizer account when repositories insert events', async () => {
+        const missingOrganizerEvent = {
+          id: 'missing-organizer-event',
+          organizerId: 'missing-organizer',
+          title: 'Event',
+          city: 'Lagos',
+          venue: '',
+          startsAt: '2027-02-01T17:00:00Z',
+          status: 'draft',
+        };
+        await assert.rejects(repository.insertEvent(missingOrganizerEvent), { code: 'UNAUTHENTICATED' });
+        assert.equal(await repository.findUserById('missing-organizer'), undefined);
+
+        await repository.insertUser({
+          id: 'attendee-event-owner',
+          name: 'Attendee',
+          email: 'attendee-event-owner@example.com',
+          role: 'attendee',
+          passwordHash: 'test-hash',
+        });
+        await assert.rejects(
+          repository.insertEvent({ ...missingOrganizerEvent, id: 'attendee-owned-event', organizerId: 'attendee-event-owner' }),
+          { code: 'FORBIDDEN' },
+        );
+
+        await ensureTestOrganizer(repository, 'current-organizer');
+        const created = await repository.insertEvent({
+          ...missingOrganizerEvent,
+          id: 'current-organizer-event',
+          organizerId: 'current-organizer',
+        });
+        assert.equal(created.organizerId, 'current-organizer');
+      });
+
       it('an attendee cannot create an event, and an organizer cannot book', async () => {
         const attendee = await signUp('ada', 'attendee');
         const organizer = await signUp('org', 'organizer');
@@ -191,9 +382,119 @@ for (const [name, makeRepository] of Object.entries({ memory: createMemoryReposi
       });
 
       it('a staff account can do neither', async () => {
-        const staff = await signUp('door', 'staff');
-        assertError(await call('POST', '/api/events', { token: staff, body: { title: 'X', city: 'Lagos', startsAt: '2027-02-01T17:00:00Z' } }), 403, 'FORBIDDEN');
-        assertError(await call('GET', '/api/bookings', { token: staff }), 403, 'FORBIDDEN');
+        const staff = await createStaffProvisioningService({ repository }).provision({
+          name: 'Door staff',
+          email: 'door@example.com',
+          password: 'password-123',
+        });
+        const login = await call('POST', '/api/auth/login', {
+          body: { email: staff.email, password: 'password-123' },
+        });
+        assert.equal(login.status, 200);
+        assertError(await call('POST', '/api/events', { token: login.body.token, body: { title: 'X', city: 'Lagos', startsAt: '2027-02-01T17:00:00Z' } }), 403, 'FORBIDDEN');
+        assertError(await call('GET', '/api/bookings', { token: login.body.token }), 403, 'FORBIDDEN');
+      });
+    });
+
+    describe('event-scoped staff assignments', () => {
+      it('assigns staff only to the organizer\'s event, rejects duplicates, and removes assignments', async () => {
+        const organizer = await signUp('org-owner', 'organizer');
+        const otherOrganizer = await signUp('org-other', 'organizer');
+        const attendee = await signUp('ada', 'attendee');
+        const { eventId } = await publishedEvent(organizer);
+        const staff = await createStaffProvisioningService({ repository }).provision({
+          name: 'Door staff',
+          email: 'door@example.com',
+          password: 'password-123',
+        });
+
+        const assigned = await call('POST', `/api/events/${eventId}/staff/${staff.id}`, { token: organizer });
+        assert.equal(assigned.status, 201);
+        assert.deepEqual(assigned.body, { eventId, staffUserId: staff.id });
+        assert.equal(await repository.isStaffAssignedToEvent(eventId, staff.id), true);
+
+        assertError(
+          await call('POST', `/api/events/${eventId}/staff/${staff.id}`),
+          401,
+          'UNAUTHENTICATED',
+        );
+        assertError(
+          await call('POST', `/api/events/${eventId}/staff/${staff.id}`, { token: attendee }),
+          403,
+          'FORBIDDEN',
+        );
+        assertError(
+          await call('POST', `/api/events/${eventId}/staff/${staff.id}`, { token: organizer }),
+          409,
+          'ALREADY_ASSIGNED',
+        );
+        assertError(
+          await call('POST', `/api/events/${eventId}/staff/${staff.id}`, { token: otherOrganizer }),
+          403,
+          'FORBIDDEN',
+        );
+
+        const removed = await call('DELETE', `/api/events/${eventId}/staff/${staff.id}`, { token: organizer });
+        assert.equal(removed.status, 200);
+        assert.deepEqual(removed.body, { eventId, staffUserId: staff.id });
+        assert.equal(await repository.isStaffAssignedToEvent(eventId, staff.id), false);
+        assertError(
+          await call('DELETE', `/api/events/${eventId}/staff/${staff.id}`, { token: organizer }),
+          404,
+          'NOT_FOUND',
+        );
+      });
+
+      it('rejects attendee and organizer accounts as assignees', async () => {
+        const organizer = await signUp('org-owner', 'organizer');
+        const attendee = await signUp('ada', 'attendee');
+        const otherOrganizer = await signUp('org-other', 'organizer');
+        const { eventId } = await publishedEvent(organizer);
+
+        assertError(
+          await call('POST', `/api/events/${eventId}/staff/${(await call('GET', '/api/auth/me', { token: attendee })).body.id}`, { token: organizer }),
+          400,
+          'VALIDATION',
+        );
+        const otherOrganizerId = (await call('GET', '/api/auth/me', { token: otherOrganizer })).body.id;
+        assertError(
+          await call('POST', `/api/events/${eventId}/staff/${otherOrganizerId}`, { token: organizer }),
+          400,
+          'VALIDATION',
+        );
+      });
+
+      it('requires a current staff account and an explicit assignment for event authorization', async () => {
+        const organizer = await signUp('org-owner', 'organizer');
+        const { eventId } = await publishedEvent(organizer);
+        const staff = await createStaffProvisioningService({ repository }).provision({
+          name: 'Door staff',
+          email: 'door@example.com',
+          password: 'password-123',
+        });
+        const staffToken = signToken({ sub: staff.id, role: 'staff' }, SECRET);
+        const request = { headers: { authorization: `Bearer ${staffToken}` } };
+        const guards = createGuards({ authSecret: SECRET, repository });
+
+        await assert.rejects(guards.requireAssignedStaffForEvent(request, eventId), { code: 'FORBIDDEN' });
+        await repository.assignStaffToEvent(eventId, staff.id);
+        assert.deepEqual(
+          await guards.requireAssignedStaffForEvent(request, eventId),
+          { id: staff.id, role: 'staff' },
+        );
+        await repository.removeStaffAssignment(eventId, staff.id);
+        await assert.rejects(guards.requireAssignedStaffForEvent(request, eventId), { code: 'FORBIDDEN' });
+        await repository.assignStaffToEvent(eventId, staff.id);
+
+        const findUserById = repository.findUserById.bind(repository);
+        repository.findUserById = async (id) => {
+          const user = await findUserById(id);
+          return user ? { ...user, role: 'attendee' } : undefined;
+        };
+        await assert.rejects(guards.requireAssignedStaffForEvent(request, eventId), { code: 'FORBIDDEN' });
+
+        repository.findUserById = async () => undefined;
+        await assert.rejects(guards.requireAssignedStaffForEvent(request, eventId), { code: 'UNAUTHENTICATED' });
       });
     });
 

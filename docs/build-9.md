@@ -46,6 +46,118 @@ Build 9 adds the automated workflow. The criteria are in the second bullet below
   **When** the workflow runs
   **Then** `npm test` runs automatically, and a failing test shows as a failed check. (Build 9)
 
+### Stage 1: staff provisioning and event assignment
+
+- Public signup creates only attendee and organizer accounts. Staff accounts
+  are provisioned by an operator with `npm run staff:provision`.
+- An organizer can assign an existing staff account only to an event they own,
+  and can remove that assignment. Staff access is event-scoped; the staff role
+  alone does not grant access.
+- Every protected request verifies the signed token and checks the account's
+  current database role. Deleting an account invalidates its tokens; changing
+  its role immediately changes which operations it may use.
+- The assignment API is `POST /api/events/{id}/staff/{staffId}` and
+  `DELETE /api/events/{id}/staff/{staffId}`. The provisioning and local seed
+  safety instructions are in `README.md`; request examples are in
+  `docs/api-examples.md`.
+
+### Stage 2: ticket signing, security headers and rate limiting
+
+- Ticket signing uses HMAC-SHA256 with `TICKET_SIGNING_SECRET`, separate from
+  `AUTH_SECRET`. Set a unique secret of at least 32 bytes; there is no fallback.
+  Tokens contain only the booking reference and an issued-at Unix timestamp in
+  milliseconds.
+- All API, error and static-file responses include `X-Content-Type-Options`,
+  `Referrer-Policy` and a restrictive Content Security Policy. The documentation
+  page keeps its Scalar CDN dependency but initializes it from an external
+  same-origin script. Since Scalar injects inline styles, only the `/docs`
+  document policy permits inline styles and its font origin; inline scripts
+  remain disallowed.
+- Login is limited to five attempts per client IP in a rolling 15-minute window.
+  The reusable check-in limiter is configured for 30 attempts per IP per minute;
+  no check-in route is added in this stage. Rate-limit errors return `429` and
+  `Retry-After`.
+- Forwarded client IPs are ignored unless the direct peer is listed in
+  `TRUSTED_PROXY_IPS` as an exact IP address. Invalid forwarded values fall back
+  to the direct peer. See `.env.example` for the environment variables.
+
+### Stage 3: attendee ticket QR display
+
+- The attendee tickets page requests a signed token for each paid booking from
+  `GET /api/bookings/{reference}/ticket-token`. The endpoint requires the owner
+  of the booking and returns only `{ "token": "..." }`; pending, cancelled and
+  refunded bookings do not receive a token. Token responses are not cached.
+- The token is signed by the Stage 2 HMAC-SHA256 signer and contains only the
+  booking reference and issued-at timestamp. The browser encodes that exact
+  token with the vendored `public/js/qr.js` encoder and creates an accessible
+  SVG locally. No attendee or event details are included in the QR payload.
+- Configure a unique `TICKET_SIGNING_SECRET` of at least 32 bytes, distinct
+  from `AUTH_SECRET`, before starting the server. `.env.example` lists the
+  required variables; the server does not provide a ticket-secret fallback.
+- The QR display is not proof of admission. Signature and booking-state
+  validation at check-in belong to a later stage; this stage adds no check-in
+  route or UI.
+- `public/js/qr.js` vendors `qrcode-generator` v2.0.4 from upstream commit
+  `83b7e8fe3fddd3b0368dbafd6ce56995bd25e3c8` under the MIT licence. The source
+  and complete licence text are recorded in `docs/third-party-notices.md`.
+
+### Stage 4: check-in backend
+
+- `POST /api/checkin` accepts exactly `{ "eventId": "...", "token": "..." }`.
+  The token is the complete signed ticket token issued for a paid booking; the
+  server does not accept a separate booking reference.
+- A request requires an authenticated account whose current role is `staff`
+  and an explicit assignment to the requested event. The signed booking
+  reference is verified and resolved server-side, and the booking must still
+  be paid, not expired, cancelled, refunded, or previously checked in.
+- A successful response records the first-use timestamp and returns the
+  reference, event id, `checked_in` status and `checkedInAt`. A repeated scan
+  returns `409 ALREADY_CHECKED_IN` with that original timestamp. Invalid,
+  forged, modified and wrong-event tokens return `400 INVALID`; ineligible
+  bookings return `409 INVALID_STATE`; unauthenticated, non-staff or
+  unassigned callers receive the standard `401`/`403` errors.
+- Attempts are limited to 30 per client IP in a rolling minute, before
+  authentication, token verification or database work. The response is
+  `429 RATE_LIMITED` with `Retry-After`. Forwarded client IP handling still
+  requires explicit trusted-proxy configuration.
+- SQLite stores `checked_in_at` using the existing additive migration approach.
+  The status transition and first-use time are conditionally updated in one
+  `BEGIN IMMEDIATE` transaction; the memory repository applies the same
+  eligibility checks. Inventory is not changed by check-in.
+- This stage adds the backend only. It does not add a scanner/check-in page,
+  change the attendee QR display, or add/alter CI. See `docs/api-examples.md`
+  for request and response examples.
+
+### Stage 5: staff check-in frontend
+
+- Staff use `public/checkin.html` at `/checkin`. The page verifies the current
+  session and reveals the form only for a staff account; the API still
+  authoritatively checks the current role and event assignment on every scan.
+  Staff sign in with their provisioned account and must use an event ID for an
+  event an organizer has assigned to them. There is no assigned-events listing
+  endpoint, so the event ID is entered manually.
+- The form sends exactly `{ "eventId": "...", "token": "..." }` to
+  `POST /api/checkin` through the authenticated frontend API adapter. It shows
+  the booking reference and first-use time only on a valid success response.
+  It gives distinct feedback for duplicate, unassigned, ineligible,
+  rate-limited, and invalid-or-wrong-event responses without showing raw server
+  errors or attendee details.
+- Keyboard-wedge scanner support is provided: focus the labeled ticket-token
+  field, scan to type the decoded token as keyboard input, and let the scanner's
+  Enter key submit the form. Staff can also paste a token and press the
+  accessible submit button. The page prevents duplicate submissions while a
+  request is pending and provides a clear-for-next-attendee action.
+- Camera scanning is not supported. The attendee page displays the signed QR
+  using the vendored encoder, but QR decoding has not been verified in a browser
+  or with a physical scanner. Staff can use a keyboard-wedge scanner that types
+  its decoded token into the check-in field, or enter a token manually. The page
+  uses external JavaScript only and preserves the existing CSP. Keyboard
+  navigation, visible labels, live status feedback and responsive actions are
+  included.
+- This stage does not change the check-in API/OpenAPI contract or add CI.
+  Automated browser/device scanner validation is not part of this stage; see
+  the Stage 5 test record in `docs/ai-log.md`.
+
 ## AI prompt
 
 Give your AI tool these files first: README.md, docs/user-stories.md, docs/build-9.md and everything in src/, public/ and test/.

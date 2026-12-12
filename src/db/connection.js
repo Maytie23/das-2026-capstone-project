@@ -1,9 +1,3 @@
-// Build 5: open a SQLite database with node:sqlite (built into Node 22.13+).
-//
-// openDatabase(':memory:') gives a fresh, empty database that disappears when it
-// is closed. Tests use that. The server passes a file path, so data survives a
-// restart.
-
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -46,6 +40,9 @@ export function openDatabase(path = MEMORY) {
   }
   if (!bookingColumns.includes('expired_at')) {
     db.exec('ALTER TABLE bookings ADD COLUMN expired_at TEXT');
+  }
+  if (!bookingColumns.includes('checked_in_at')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN checked_in_at TEXT');
   }
   if (!bookingColumns.includes('refund_amount_cents')) {
     db.exec(`ALTER TABLE bookings ADD COLUMN refund_amount_cents INTEGER CHECK (

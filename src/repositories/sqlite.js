@@ -1,10 +1,3 @@
-// Build 5: the same repository as memory.js, stored in SQLite.
-// It only reads and writes. Every rule lives in the services (and the
-// constraints in src/db/schema.sql).
-//
-// Every query uses ? placeholders, so a value can never be read as SQL.
-// The statements are prepared once, when the repository is created.
-
 import { openDatabase } from '../db/connection.js';
 import { newId, referenceCode } from '../domain/ids.js';
 import { validateWaitlistQuantity, WAITLIST_OFFER_WINDOW_MS } from '../domain/waitlistPolicy.js';
@@ -85,6 +78,7 @@ const toBooking = (row) =>
     chargeId: row.charge_id,
     createdAt: row.created_at,
     paidAt: row.paid_at,
+    checkedInAt: row.checked_in_at,
     cancelledAt: row.cancelled_at,
     expiredAt: row.expired_at,
     ...(row.payment_in_progress ? { paymentInProgress: true } : {}),
@@ -103,10 +97,22 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
     ),
     findUserByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     findUserById: db.prepare('SELECT * FROM users WHERE id = ?'),
+    assignStaffToEvent: db.prepare(
+      'INSERT OR IGNORE INTO event_staff_assignments (event_id, staff_user_id) VALUES (?, ?)',
+    ),
+    removeStaffAssignment: db.prepare(
+      'DELETE FROM event_staff_assignments WHERE event_id = ? AND staff_user_id = ?',
+    ),
+    isStaffAssignedToEvent: db.prepare(
+      'SELECT 1 FROM event_staff_assignments WHERE event_id = ? AND staff_user_id = ?',
+    ),
 
     insertEvent: db.prepare(
       `INSERT INTO events (id, organizer_id, title, city, venue, starts_at, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       SELECT ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM users WHERE id = ? AND role = 'organizer'
+       )`,
     ),
     findEvent: db.prepare('SELECT * FROM events WHERE id = ?'),
     updateEvent: db.prepare(
@@ -152,10 +158,17 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
        ORDER BY b.created_at DESC, b.reference COLLATE BINARY ASC`,
     ),
     updateBooking: db.prepare(
-      `UPDATE bookings SET status = ?, charge_id = ?, paid_at = ?, cancelled_at = ?,
+      `UPDATE bookings SET status = ?, charge_id = ?, paid_at = ?, checked_in_at = ?, cancelled_at = ?,
                            expired_at = ?, refund_amount_cents = ?, refunded_at = ?, refund_gateway_refund_id = ?,
                            refund_gateway_succeeded_at = ?
        WHERE reference = ?`,
+    ),
+    checkInBooking: db.prepare(
+      `UPDATE bookings SET status = 'checked_in', checked_in_at = ?
+       WHERE reference = ? AND event_id = ? AND status = 'paid'
+         AND checked_in_at IS NULL AND cancelled_at IS NULL AND expired_at IS NULL
+         AND refunded_at IS NULL AND refund_gateway_refund_id IS NULL
+         AND refund_gateway_succeeded_at IS NULL`,
     ),
     cancelBooking: db.prepare(
       `UPDATE bookings SET status = ?, cancelled_at = ?, payment_in_progress = 0,
@@ -373,10 +386,18 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
     async findUserById(id) {
       return toUser(sql.findUserById.get(id));
     },
+    async assignStaffToEvent(eventId, staffUserId) {
+      return sql.assignStaffToEvent.run(eventId, staffUserId).changes === 1;
+    },
+    async removeStaffAssignment(eventId, staffUserId) {
+      return sql.removeStaffAssignment.run(eventId, staffUserId).changes === 1;
+    },
+    async isStaffAssignedToEvent(eventId, staffUserId) {
+      return Boolean(sql.isStaffAssignedToEvent.get(eventId, staffUserId));
+    },
 
     async insertEvent(event) {
-      sql.ensureUser.run(event.organizerId);
-      sql.insertEvent.run(
+      const inserted = sql.insertEvent.run(
         event.id,
         event.organizerId,
         event.title,
@@ -384,7 +405,13 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
         event.venue,
         event.startsAt,
         event.status,
+        event.organizerId,
       );
+      if (inserted.changes !== 1) {
+        const organizer = toUser(sql.findUserById.get(event.organizerId));
+        if (!organizer) throw new DomainError('UNAUTHENTICATED', 'Organizer account is no longer available');
+        throw new DomainError('FORBIDDEN', 'Only organizer accounts can create events');
+      }
       return findEvent(event.id);
     },
     async findEvent(id) {
@@ -465,6 +492,7 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
         booking.status,
         booking.chargeId ?? null,
         booking.paidAt ?? null,
+        booking.checkedInAt ?? null,
         booking.cancelledAt ?? null,
         booking.expiredAt ?? null,
         booking.refundAmountCents ?? null,
@@ -474,6 +502,22 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
         booking.reference,
       );
       return findBooking(booking.reference);
+    },
+    async checkInBooking(reference, eventId, checkedInAt) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const checkedIn = sql.checkInBooking.run(checkedInAt, reference, eventId).changes === 1;
+        const booking = findBooking(reference);
+        db.exec('COMMIT');
+        return { checkedIn, booking };
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // SQLite may already have rolled back the transaction.
+        }
+        throw error;
+      }
     },
     async beginPayment(reference, expectedStatus, paymentAttemptId) {
       sql.beginPayment.run(paymentAttemptId, reference, expectedStatus);

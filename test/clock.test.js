@@ -5,6 +5,7 @@ import { createMemoryRepository } from '../src/repositories/memory.js';
 import { createMockPaymentGateway } from '../src/lib/mockPaymentGateway.js';
 import { createBookingService } from '../src/services/bookingService.js';
 import { createEventService } from '../src/services/eventService.js';
+import { ensureTestOrganizer } from './repositoryFixtures.js';
 
 describe('clock', () => {
   it('returns a fresh deterministic Date from the injected time provider', () => {
@@ -20,6 +21,7 @@ describe('clock', () => {
 
   it('uses the injected clock for booking timestamps', async () => {
     const repository = createMemoryRepository();
+    await ensureTestOrganizer(repository, 'organizer-1');
     const events = createEventService({ repository });
     const event = await events.createEvent('organizer-1', {
       title: 'Clock Test',

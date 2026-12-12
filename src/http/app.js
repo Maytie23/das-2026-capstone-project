@@ -5,6 +5,7 @@ import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DomainError } from '../domain/errors.js';
 import { Router } from './router.js';
+import { DOCS_SECURITY_HEADERS, SECURITY_HEADERS } from './securityHeaders.js';
 
 const DEFAULT_PUBLIC_DIRECTORY = fileURLToPath(new URL('../../public/', import.meta.url));
 const CONTENT_TYPES = {
@@ -25,6 +26,7 @@ const CONTENT_TYPES = {
 // Any DomainError code not listed here is a 400.
 const STATUS_BY_CODE = {
   VALIDATION: 400,
+  INVALID: 400,
   INVALID_JSON: 400,
   INVALID_PATH: 400,
   UNAUTHENTICATED: 401,
@@ -42,11 +44,18 @@ const STATUS_BY_CODE = {
   REFUND_AMOUNT_CHANGED: 409,
   NOT_SOLD_OUT: 409,
   ALREADY_ON_WAITLIST: 409,
+  ALREADY_ASSIGNED: 409,
   OFFER_EXPIRED: 409,
+  RATE_LIMITED: 429,
+  ALREADY_CHECKED_IN: 409,
 };
 
 function sendJson(response, status, body, headers = {}) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers });
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    ...headers,
+    ...SECURITY_HEADERS,
+  });
   response.end(JSON.stringify(body));
 }
 
@@ -54,6 +63,9 @@ function sendError(response, status, code, message, headers, details) {
   const error = { code, message };
   if (code === 'REFUND_AMOUNT_CHANGED' && Number.isSafeInteger(details?.refundAmountCents)) {
     error.refundAmountCents = details.refundAmountCents;
+  }
+  if (code === 'ALREADY_CHECKED_IN' && typeof details?.checkedInAt === 'string') {
+    error.checkedInAt = details.checkedInAt;
   }
   sendJson(response, status, { error }, headers);
 }
@@ -112,6 +124,7 @@ async function servePublicFile(response, pathname, publicDirectory, method) {
     response.writeHead(200, {
       'content-length': fileStats.size,
       'content-type': CONTENT_TYPES[extname(realFile).toLowerCase()] ?? 'application/octet-stream',
+      ...(actualRelativePath.toLowerCase() === 'docs.html' ? DOCS_SECURITY_HEADERS : SECURITY_HEADERS),
     });
     if (method === 'HEAD') {
       response.end();
@@ -158,7 +171,7 @@ export function createAppServer({ router = new Router(), publicDirectory = DEFAU
       if (route) {
         const query = Object.fromEntries(url.searchParams);
         const result = await route.handler({ request, params: route.params, query, body });
-        sendJson(response, result?.status ?? 200, result?.body ?? result ?? null);
+        sendJson(response, result?.status ?? 200, result?.body ?? result ?? null, result?.headers);
       } else if (isApiPath) {
         sendError(response, 404, 'NOT_FOUND', 'API route not found');
       } else if (request.method === 'GET' || request.method === 'HEAD') {
@@ -172,7 +185,10 @@ export function createAppServer({ router = new Router(), publicDirectory = DEFAU
         return;
       }
       if (error instanceof DomainError) {
-        sendError(response, STATUS_BY_CODE[error.code] ?? 400, error.code, error.message, undefined, error.details);
+        const headers = error.code === 'RATE_LIMITED' && Number.isSafeInteger(error.details?.retryAfterSeconds)
+          ? { 'retry-after': String(error.details.retryAfterSeconds) }
+          : undefined;
+        sendError(response, STATUS_BY_CODE[error.code] ?? 400, error.code, error.message, headers, error.details);
         return;
       }
       sendError(response, 500, 'INTERNAL_ERROR', 'An unexpected error occurred');

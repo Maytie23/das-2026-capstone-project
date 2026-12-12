@@ -69,6 +69,9 @@ button:disabled { background: var(--line); border-color: var(--line); color: var
 .ticket-list { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 16px; }
 .ticket-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
 .ticket-card h2 { margin: 0 0 8px; }
+.ticket-qr { display: grid; justify-items: start; gap: 8px; margin-top: 16px; }
+.ticket-qr h3, .ticket-qr p { margin: 0; }
+.ticket-qr svg { display: block; width: min(100%, 240px); height: auto; }
 .booking-status { font-weight: 700; }
 .organizer-form { display: grid; gap: 12px; max-width: 640px; margin: 16px 0 32px; }
 .organizer-form .field input { width: 100%; }
@@ -82,3 +85,19 @@ button:disabled { background: var(--line); border-color: var(--line); color: var
 .event-status.draft { color: var(--muted); }
 .event-action-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
 .publish-guidance { margin: 0; }
+.checkin-panel {
+  margin-top: 20px; padding: 20px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 12px;
+}
+.checkin-panel > p:first-child { margin-top: 0; }
+.checkin-form { display: grid; gap: 16px; }
+.checkin-form .field input { width: 100%; }
+.checkin-result { min-height: 1.5em; margin: 0; font-weight: 600; }
+.checkin-result.checkin-success { color: var(--green); }
+.checkin-result.checkin-error { color: var(--red); }
+.checkin-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+
+@media (max-width: 520px) {
+  .checkin-panel { padding: 16px; }
+  .checkin-actions button { width: 100%; }
+}

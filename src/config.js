@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { parseTrustedProxyIps } from './lib/rateLimit.js';
 
 const portValue = process.env.PORT;
 export const PORT = portValue === undefined || portValue === '' ? 3000 : Number(portValue);
@@ -16,3 +17,9 @@ export const DATABASE_PATH = process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH;
 // server makes a random one each time it starts, so everyone is logged out on
 // a restart.
 export const AUTH_SECRET = process.env.AUTH_SECRET || undefined;
+
+// Required at ticketing-server initialization; never share this with AUTH_SECRET.
+export const TICKET_SIGNING_SECRET = process.env.TICKET_SIGNING_SECRET || undefined;
+
+// Only these exact peer IPs may supply X-Forwarded-For to rate-limited routes.
+export const TRUSTED_PROXY_IPS = parseTrustedProxyIps(process.env.TRUSTED_PROXY_IPS);

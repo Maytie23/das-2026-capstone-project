@@ -36,6 +36,7 @@ export function authenticationErrorMessage(error, flow) {
 
 export function safeReturnTo(value) {
   if (value === '/tickets') return value;
+  if (value === '/checkin') return value;
   if (typeof value !== 'string' || !value.startsWith('/event?') || value.includes('\\')) return null;
 
   try {
@@ -55,8 +56,12 @@ export function authPageUrl(path, returnTo) {
 }
 
 export function destinationForUser(user, returnTo) {
-  if (user?.role === 'attendee') return safeReturnTo(returnTo) ?? '/tickets';
+  if (user?.role === 'attendee') {
+    const destination = safeReturnTo(returnTo);
+    return destination && destination !== '/checkin' ? destination : '/tickets';
+  }
   if (user?.role === 'organizer') return '/organizer';
+  if (user?.role === 'staff') return '/checkin';
   return '/';
 }
 

@@ -1,6 +1,3 @@
-// Event rules for the API: create, add tiers, publish, unpublish, search.
-// The repository is passed in, so tests (and Build 5) can give it a different one.
-
 import { DomainError } from '../domain/errors.js';
 import { searchEvents, summarizeEvent } from '../domain/eventSearch.js';
 import { newId } from '../domain/ids.js';
@@ -83,6 +80,29 @@ export function createEventService({ repository }) {
       const saved = await repository.insertTier(tier);
       const { offeredQuantity, ...publicTier } = saved;
       return { ...publicTier, seatsLeft: saved.capacity - saved.sold - (saved.offeredQuantity ?? 0) };
+    },
+
+    async assignStaff(actorId, eventId, staffUserId) {
+      const organizerId = requireActor(actorId);
+      await getOwnEvent(organizerId, eventId);
+      const staff = await repository.findUserById(staffUserId);
+      if (!staff) throw new DomainError('NOT_FOUND', 'Staff account not found');
+      if (staff.role !== 'staff') {
+        throw new DomainError('VALIDATION', 'Only staff accounts can be assigned to an event');
+      }
+      if (!(await repository.assignStaffToEvent(eventId, staffUserId))) {
+        throw new DomainError('ALREADY_ASSIGNED', 'That staff account is already assigned to this event');
+      }
+      return { eventId, staffUserId };
+    },
+
+    async removeStaffAssignment(actorId, eventId, staffUserId) {
+      const organizerId = requireActor(actorId);
+      await getOwnEvent(organizerId, eventId);
+      if (!(await repository.removeStaffAssignment(eventId, staffUserId))) {
+        throw new DomainError('NOT_FOUND', 'Staff assignment not found');
+      }
+      return { eventId, staffUserId };
     },
 
     async publishEvent(actorId, eventId) {
